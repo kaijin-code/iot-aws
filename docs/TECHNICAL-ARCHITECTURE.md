@@ -26,7 +26,7 @@
 2. 通过 AWS IoT Core MQTT Broker 接收设备遥测和事件。
 3. 通过 Device Shadow 实现云端期望状态与设备实际状态同步。
 4. 通过 IoT Rules、SQS 和 Go Worker 解耦设备消息接入与业务处理。
-5. 使用 PostgreSQL 保存设备元数据、遥测历史、配置任务和审计记录。
+5. 使用 PostgreSQL 保存设备元数据、遥测历史、配置任务和事件记录。
 6. 通过 Terraform、Docker Compose 和 GitHub Actions 完成基础设施与应用交付。
 7. 在单台低规格 Lightsail 实例和小规模模拟设备下控制成本。
 
@@ -112,7 +112,7 @@ Go Device Simulator -- MQTT/TLS --> AWS IoT Core
 | Device Simulator | MQTT 连接、遥测生成、Shadow 同步、配置模拟应用 | 业务数据库直接访问 |
 | AWS IoT Core | 设备认证、MQTT Broker、Shadow、Rules | 历史遥测数据库 |
 | SQS | 缓冲和投递异步消息 | 顺序保证、业务幂等 |
-| PostgreSQL | 业务主数据、遥测、任务、审计 | MQTT Broker |
+| PostgreSQL | 业务主数据、遥测、任务、事件 | MQTT Broker |
 | Terraform | 管理云基础设施 | 存储设备私钥和应用运行数据 |
 
 ---
@@ -126,7 +126,7 @@ Go Device Simulator -- MQTT/TLS --> AWS IoT Core
 | Backend | Go + Gin | REST API |
 | AWS SDK | AWS SDK for Go v2 | IoT Data Plane、SQS、CloudWatch 等 |
 | Database | PostgreSQL | V1.0 不引入时序数据库 |
-| Migration | Goose 或 golang-migrate | 版本化 SQL Migration |
+| Migration | golang-migrate | 版本化 SQL Migration |
 | IoT Protocol | MQTT 3.1.1 over TLS（按所选 AWS SDK/客户端支持） | QoS 0/1，业务遥测使用 QoS 1 |
 | Device Authentication | X.509 mutual TLS | 每设备独立证书 |
 | Device State | AWS IoT Device Shadow | Named Shadow `config` |
@@ -199,7 +199,7 @@ Lightsail Ubuntu
 
 ### 4.4 HTTPS 与域名
 
-若使用域名，将 A 记录指向 Lightsail 静态 IP，由 Caddy 管理 TLS 证书。若没有域名，IP 访问只用于临时、非敏感演示；涉及登录凭证的远程访问应配置 HTTPS。
+V1.0 使用新购境外域名，将 A 记录指向 Lightsail 静态 IP，由 Caddy 自动签发并管理 TLS 证书。无域名时 IP 访问只用于临时、非敏感演示；涉及登录凭证的远程访问必须配置 HTTPS。
 
 ---
 
@@ -214,7 +214,7 @@ AWS IoT Thing
   |
   +-- X.509 Certificate (unique per device)
   |
-  +-- IoT Policy (least privilege)
+  +-- Device Template Policy (shared, Thing Policy Variables)
   |
   +-- Named Shadow: config
 ```
@@ -225,11 +225,11 @@ MQTT Client ID 必须与 Thing Name 一致，避免同一 Client ID 的新连接
 
 V1.0 使用本地管理员脚本执行设备注册，不将私钥生成和交付放进普通 Web API。
 
-脚本职责：
+实现方式：Go 程序（`backend/cmd/provision`），使用 AWS SDK for Go v2，无需 aws CLI，在开发者本机运行。脚本职责：
 
 1. 调用 AWS IoT 控制面 API 创建 Thing。
 2. 创建或注册 X.509 证书。
-3. 创建/关联设备 IoT Policy。
+3. 将证书关联到共享设备模板策略（由 Terraform 管理）。
 4. 将证书和 Thing 关联。
 5. 将证书、私钥、Amazon Root CA 保存到本地设备目录。
 6. 输出可登记到 Web 平台的 Thing Name、Certificate ID 和 ARN。
@@ -250,11 +250,11 @@ V1.0 使用本地管理员脚本执行设备注册，不将私钥生成和交付
 - 私钥文件权限设为当前用户可读写，禁止其他用户访问。
 - 私钥不得进入 Docker Build Context、镜像、Terraform State、数据库和 CI 日志。
 - Provisioning 脚本不能打印私钥内容。
-- 设备停用时先停用证书，再清理 Thing 关联；删除资源前确认是否需要审计保留。
+- 设备停用时先停用证书，再清理 Thing 关联；删除资源前确认是否需要保留历史数据。
 
 ### 5.3 设备策略边界
 
-每设备 IoT Policy 最小权限：
+所有设备共用一个设备模板策略（IoT Policy），权限通过 Thing Policy Variables 限定到设备自身；策略由 Terraform 管理，Provisioning 只负责把新证书 attach 到策略。最小权限要求：
 
 - 仅允许使用该设备的 Thing Name 作为 MQTT Client ID。
 - 仅允许发布本设备 telemetry、events、config ACK。
@@ -305,6 +305,8 @@ edgefleet/v1/{thingName}/{messageType}
 | `edgefleet/v1/{thingName}/events` | Device → Cloud | 1 | 设备事件 |
 | `edgefleet/v1/{thingName}/config/ack` | Device → Cloud | 1 | 配置应用结果 |
 | `edgefleet/v1/{thingName}/diagnostics` | Device → Cloud | 0/1 | 诊断信息，V1.0 可选 |
+
+不存在独立 heartbeat 消息与 Topic；任意有效上行消息（telemetry、events、config ACK）即视为心跳。
 
 ### 6.3 Telemetry Payload
 
@@ -397,28 +399,42 @@ $aws/things/{thingName}/shadow/name/config
 
 ### 6.7 IoT Rules
 
+队列拓扑：所有 Rule 写入同一个 Standard Queue `edgefleet-ingest`，并配置一个 DLQ 与 Redrive Policy。每条 Rule SQL 注入常量字段 `messageType`，Worker 按 `messageType` 分发（telemetry / event / config-ack / lifecycle）。
+
 Telemetry Rule 示例：
 
 ```sql
-SELECT *, topic(3) AS thingName
+SELECT *, topic(3) AS thingName, 'telemetry' AS messageType
 FROM 'edgefleet/v1/+/telemetry'
 ```
 
 Events Rule 示例：
 
 ```sql
-SELECT *, topic(3) AS thingName
+SELECT *, topic(3) AS thingName, 'event' AS messageType
 FROM 'edgefleet/v1/+/events'
 ```
 
 Config ACK Rule 示例：
 
 ```sql
-SELECT *, topic(3) AS thingName
+SELECT *, topic(3) AS thingName, 'config-ack' AS messageType
 FROM 'edgefleet/v1/+/config/ack'
 ```
 
-Lifecycle Event Rules 监听 AWS IoT Core 保留的 connected/disconnected Topic，并路由到设备状态处理链路。
+Lifecycle Event Rules 示例（connected 与 disconnected 各一条，thingName 取 clientId）：
+
+```sql
+SELECT *, topic(5) AS thingName, 'lifecycle' AS messageType
+FROM '$aws/events/presence/connected/+'
+```
+
+```sql
+SELECT *, topic(5) AS thingName, 'lifecycle' AS messageType
+FROM '$aws/events/presence/disconnected/+'
+```
+
+Lifecycle Events 只更新设备在线状态，不写入 `device_events` 表；`device_events` 只保存设备通过 events Topic 自行发布的事件。
 
 SQS Action 仅使用 Standard Queue。AWS IoT Rules 的 SQS Action 不支持 FIFO Queue，而且 Rule Engine 触发的 SQS 消息不保证顺序，因此 Worker 必须幂等且容忍乱序。
 
@@ -428,7 +444,7 @@ SQS Action 仅使用 Standard Queue。AWS IoT Rules 的 SQS Action 不支持 FIF
 
 ### 7.1 Shadow 用途
 
-Shadow 只保存设备最新配置与当前报告状态，不保存高频历史遥测、不作为命令队列、不作为审计历史的唯一来源。
+Shadow 只保存设备最新配置与当前报告状态，不保存高频历史遥测、不作为命令队列、不作为历史记录的唯一来源。
 
 ### 7.2 Named Shadow
 
@@ -509,7 +525,7 @@ shadowName = config
 - AWS Shadow `version`：由 AWS IoT Shadow 服务维护，用于文档并发控制。
 - 业务 `revision`：由 EdgeFleet 维护，用于识别一次配置变更。
 
-Go API 更新 Shadow 时传入已知 Shadow Version；版本冲突时先读取最新 Shadow，再合并本次变更并有限重试。V1.0 每台设备只允许一个未完成配置任务，减少并发 Desired 写入的复杂度。
+Go API 更新 Shadow 时传入已知 Shadow Version；版本冲突时先读取最新 Shadow，再合并本次变更并有限重试。V1.0 每台设备最多一个未完成配置任务：同一设备再次提交新配置时，旧任务自动置为 CANCELLED（被新任务取代），新任务以递增 revision 覆盖 Desired；设备在线且进入 SENT 后 120 秒内未收到匹配 ACK 记为 TIMED_OUT；设备离线期间提交的任务不因时间超时，保持 SENT 等待设备重连应用；不提供手动取消接口。
 
 设备收到 Delta 后：
 
@@ -536,20 +552,14 @@ Go API 更新 Shadow 时传入已知 Shadow Version；版本冲突时先读取�
 ```mermaid
 erDiagram
     ORGANIZATIONS ||--o{ USERS : has
-    ORGANIZATIONS ||--o{ SITES : has
-    SITES ||--o{ AREAS : contains
-    ORGANIZATIONS ||--o{ DEVICE_GROUPS : has
     ORGANIZATIONS ||--o{ DEVICES : owns
-    SITES ||--o{ DEVICES : hosts
-    AREAS ||--o{ DEVICES : locates
-    DEVICE_GROUPS ||--o{ DEVICES : groups
+    USERS ||--o{ USER_ROLES : has
+    ROLES ||--o{ USER_ROLES : grants
     DEVICES ||--o{ DEVICE_CREDENTIALS : has
     DEVICES ||--o{ DEVICE_TELEMETRY : emits
     DEVICES ||--o{ CONFIG_JOBS : receives
     DEVICES ||--o{ DEVICE_EVENTS : emits
     DEVICES ||--o{ DEVICE_SHADOW_SNAPSHOTS : snapshots
-    DEVICES ||--o{ ALERTS : triggers
-    USERS ||--o{ AUDIT_LOGS : performs
 ```
 
 ### 8.2 核心表
@@ -560,18 +570,15 @@ erDiagram
 | `users` | 用户 | `id`, `organization_id`, `username`, `password_hash`, `status` |
 | `roles` | 角色 | `id`, `code`, `name` |
 | `user_roles` | 用户角色关系 | `user_id`, `role_id` |
-| `sites` | 工厂/站点 | `id`, `organization_id`, `site_code`, `site_name` |
-| `areas` | 车间/区域 | `id`, `site_id`, `area_code`, `area_name` |
-| `device_groups` | 设备分组 | `id`, `organization_id`, `group_name` |
-| `devices` | 设备主数据 | `id`, `organization_id`, `thing_name`, `device_code`, `device_type`, `connection_status` |
+| `devices` | 设备主数据 | `id`, `organization_id`, `device_code`, `name`, `device_type`, `vendor`, `model`, `firmware_version`, `thing_name`, `connection_status`, `status` |
 | `device_credentials` | 证书元数据 | `id`, `device_id`, `certificate_id`, `certificate_arn`, `status` |
 | `device_telemetry` | 历史遥测 | `id`, `device_id`, `event_id`, `boot_id`, `sequence`, `occurred_at`, `received_at`, `metrics` |
 | `device_events` | 设备事件 | `id`, `device_id`, `event_id`, `event_type`, `severity`, `payload` |
-| `device_config_jobs` | 配置任务 | `id`, `device_id`, `revision`, `desired_config`, `shadow_version`, `status` |
+| `config_jobs` | 配置任务 | `id`, `device_id`, `revision`, `desired_config`, `shadow_version`, `status` |
 | `device_shadow_snapshots` | Shadow 快照 | `id`, `device_id`, `shadow_name`, `shadow_version`, `desired_state`, `reported_state` |
-| `alerts` | 告警 | `id`, `device_id`, `alert_type`, `severity`, `status`, `triggered_at` |
-| `audit_logs` | 操作审计 | `id`, `organization_id`, `actor_id`, `action`, `resource_type`, `resource_id` |
 | `outbox_events` | 事务 Outbox | `id`, `aggregate_type`, `aggregate_id`, `event_type`, `payload`, `status` |
+
+V1.0 不建 `sites`、`areas`、`device_groups`、`alerts`、`audit_logs` 表（见 ADR-0002）；`device_events` 只存设备通过 events Topic 自报的事件，不存 Lifecycle Events。
 
 ### 8.3 遥测表字段
 
@@ -620,7 +627,6 @@ Migration 中还应为外键、枚举约束和查询字段增加必要约束。�
 - 遥测：MVP 建议保留 30 天；可根据磁盘和备份成本调整。
 - 配置任务：保留状态和关键结果。
 - Shadow 快照：只保存关键配置变更快照。
-- 审计：保留设备管理、证书和配置操作。
 - 日志：CloudWatch 3～7 天；主机日志按轮转策略清理。
 
 ---
@@ -662,7 +668,7 @@ sequenceDiagram
     participant Q as SQS
     participant W as Go Worker
     UI->>API: Update desired config
-    API->>DB: Transaction: create config_job + outbox
+    API->>DB: Transaction: create config job + outbox event
     DB-->>API: Commit
     API-->>UI: Return jobId (PENDING)
     O->>DB: Read pending outbox
@@ -672,20 +678,20 @@ sequenceDiagram
     S-->>D: Publish Delta
     D->>D: Validate and apply config
     D->>S: Update reported state
-    D->>Q: Publish config ACK via telemetry Topic
+    D->>Q: Publish config ACK (config/ack Topic)
     Q->>W: Receive ACK message
-    W->>DB: Mark config_job APPLIED/FAILED
+    W->>DB: Mark config job APPLIED/FAILED
     UI->>API: Poll config job status
     API-->>UI: Final result
 ```
 
-**关键实现说明：** `config_job` 和 `outbox_event` 在同一个 PostgreSQL 事务中创建；Outbox Publisher 再调用 AWS Shadow API。跨 AWS API 与 PostgreSQL 不存在分布式事务，因此必须用 Outbox、重试和幂等来处理部分成功。
+**关键实现说明：** 配置任务记录（`config_jobs`）和 outbox 事件记录（`outbox_events`）在同一个 PostgreSQL 事务中创建；Outbox Publisher 再调用 AWS Shadow API。跨 AWS API 与 PostgreSQL 不存在分布式事务，因此必须用 Outbox、重试和幂等来处理部分成功。
 
-V1.0 限制每台设备最多一个未完成配置任务。新配置请求在上一任务未完成时返回业务冲突，简化并发控制。
+V1.0 限制每台设备最多一个未完成配置任务。同一设备再次提交新配置时，旧任务自动置为 CANCELLED（被取代），新任务以递增 revision 覆盖 Desired；设备在线且进入 SENT 后 120 秒内未收到匹配 ACK 记为 TIMED_OUT，设备离线期间提交的任务不因时间超时，保持 SENT 等待设备重连应用；不提供手动取消接口（见 `docs/adr/0003-config-job-timeout-and-supersede.md`）。
 
 ### 9.3 设备生命周期流
 
-AWS IoT Core Lifecycle Events（connected/disconnected）通过 IoT Rules 路由到事件队列，Worker 更新设备连接状态。心跳/遥测时间作为辅助观测，不应将“最近收到遥测”简单等同于 MQTT 连接状态。
+AWS IoT Core Lifecycle Events（connected/disconnected）通过 IoT Rules 路由到同一入站队列（`messageType=lifecycle`），Worker 更新设备连接状态；Lifecycle Events 不写入 `device_events` 表。心跳定义为该设备任意有效上行消息（telemetry、events、config ACK），连续 180 秒（3 个遥测周期）无心跳可作为离线兜底判定。不应将“最近收到遥测”简单等同于 MQTT 连接状态。
 
 Lifecycle Event 可能重复或乱序，因此需保存事件时间、连接版本或可用的会话标识，避免旧断开事件覆盖较新的连接事件。
 
@@ -711,9 +717,8 @@ Lifecycle Event 可能重复或乱序，因此需保存事件时间、连接版�
 | POST | `/devices/{id}/config-jobs` | 创建配置任务 |
 | GET | `/config-jobs/{id}` | 查询配置任务 |
 | GET | `/config-jobs` | 配置任务列表 |
-| GET | `/device-events` | 设备事件查询 |
-| GET | `/alerts` | 告警列表 |
-| POST | `/alerts/{id}/acknowledge` | 确认告警 |
+
+V1.0 不提供告警与设备事件查询接口（对应页面已裁剪，见 ADR-0002）。
 
 ### 10.2 API 约定
 
@@ -812,10 +817,10 @@ Lifecycle Event 可能重复或乱序，因此需保存事件时间、连接版�
 
 建议 Terraform 管理：
 
-- Lightsail Instance、Static IP 和实例防火墙。
-- SQS Standard Queue 与 DLQ、Redrive Policy。
-- IoT Rule 与其专用 IAM Role。
-- 共享 IoT Policy（设备模板策略）。
+- Lightsail Instance、Static IP 和实例防火墙（仅 W10–W12 部署阶段创建）。
+- SQS 入站队列 `edgefleet-ingest`（Standard）与 DLQ、Redrive Policy。
+- IoT Rules（telemetry / events / config ACK / lifecycle）与其专用 IAM Role。
+- 设备模板策略（共享 IoT Policy，基于 Thing Policy Variables）。
 - CloudWatch Log Group 和必要告警。
 - 可选 S3 Bucket（日志归档/诊断文件，不存设备私钥）。
 
@@ -870,12 +875,13 @@ GitHub Actions 第三方 Action 应固定到审核过的 commit SHA 或受控版
 
 | 资源 | 方案 | 费用控制方式 |
 |---|---|---|
-| Lightsail | 2GB Linux 套餐 | 固定运行周期，完成后删除实例和静态 IP |
+| Lightsail | 2GB Linux 套餐 | 仅 W10–W12 部署阶段存在；完成后删除实例和静态 IP |
 | PostgreSQL | Docker 容器 | 不购买 RDS |
 | AWS IoT Core | 3～5 台低频模拟设备 | 限制连接数、消息频率和 Shadow 更新次数 |
 | SQS | Standard Queue + DLQ | 控制消息量和保留期 |
 | CloudWatch | 短期日志保留 | 设置 3～7 天保留期 |
 | S3 | 可选少量诊断文件 | 默认私有，生命周期清理 |
+| 域名 | 新购境外域名 | 年费几十元；A 记录指向 Lightsail 静态 IP |
 | NAT Gateway | 不创建 | 避免固定小时费用 |
 | ECS/RDS/Timestream | 不使用 | 超出 MVP 需要 |
 
@@ -888,7 +894,7 @@ GitHub Actions 第三方 Action 应固定到审核过的 commit SHA 或受控版
 = 129,600 telemetry messages/month
 ```
 
-5 台设备时约为 216,000 条/月。此估算只计算 telemetry，不包括 heartbeat、config ACK、Lifecycle Events、Shadow 请求和规则动作。实际 IoT Core 账单还按连接、消息、Shadow/Registry 操作、规则触发和动作等维度分别计费。
+5 台设备时约为 216,000 条/月。此估算只计算 telemetry，不包括 config ACK、Lifecycle Events、Shadow 请求和规则动作。实际 IoT Core 账单还按连接、消息、Shadow/Registry 操作、规则触发和动作等维度分别计费。
 
 ### 14.3 费用安全措施
 
@@ -898,7 +904,8 @@ GitHub Actions 第三方 Action 应固定到审核过的 commit SHA 或受控版
 - 不做持续高频压测。
 - 关闭不需要的规则、实例和日志。
 - 完成三个月项目后销毁不再使用的 AWS 资源。
-- 不把免费额度作为预算成立的必要条件；旧账号免费资格需要根据开户日期和账户页面确认。
+- 账号注册已超过免费额度期，预算不依赖任何免费额度。
+- Lightsail 仅在 W10–W12 部署阶段存在，验收后立即销毁实例与静态 IP。
 
 ---
 
@@ -909,9 +916,9 @@ GitHub Actions 第三方 Action 应固定到审核过的 commit SHA 或受控版
 - 遥测 Payload 校验。
 - Shadow Desired 配置校验。
 - 配置 revision 处理。
+- 配置任务超时与取代逻辑。
 - 设备事件状态机。
 - SQS 消息幂等处理。
-- 告警阈值计算。
 
 ### 15.2 集成测试
 
@@ -948,15 +955,18 @@ GitHub Actions 第三方 Action 应固定到审核过的 commit SHA 或受控版
 | ADR-007 | 设备私钥由本地脚本生成 | 避免 Web/API/State 泄露私钥 |
 | ADR-008 | 每设备一个未完成配置任务 | 简化 Shadow 写入竞争与任务归属 |
 
+仓库 `docs/adr/` 记录本次访谈新增的决策（独立编号）；本表保留为历史基线。
+
 ---
 
 ## 17. 开发目录建议
 
 ```text
-edgefleet-iot/
+iot-aws/
 ├── backend/
 │   ├── cmd/api/
 │   ├── cmd/worker/
+│   ├── cmd/provision/
 │   ├── internal/modules/
 │   ├── internal/platform/aws/iot/
 │   ├── internal/platform/aws/sqs/
@@ -974,9 +984,6 @@ edgefleet-iot/
 │   ├── internal/shadow/
 │   ├── internal/telemetry/
 │   └── internal/device/
-├── provisioning/
-│   ├── scripts/
-│   └── policies/
 ├── terraform/
 │   ├── environments/dev/
 │   └── modules/
@@ -985,8 +992,10 @@ edgefleet-iot/
 │   └── scripts/
 ├── docs/
 │   ├── PRD.md
-│   └── TECHNICAL-ARCHITECTURE.md
+│   ├── TECHNICAL-ARCHITECTURE.md
+│   └── adr/
 ├── .github/workflows/
+├── CONTEXT.md
 ├── docker-compose.yml
 ├── Makefile
 └── README.md
