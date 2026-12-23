@@ -68,7 +68,7 @@ go run ./cmd/api            # 默认监听 :8080
 | PATCH | `/api/v1/devices/{id}` | 修改设备元数据（仅 admin）：`name`/`deviceType`/`vendor`/`model`/`firmwareVersion`；`deviceCode` 与 `thingName` 不可改 |
 | POST | `/api/v1/devices/{id}/disable` | 停用设备（仅 admin，幂等），不删除历史数据 |
 
-### 4. AWS IoT Provisioning（W3）
+### 3. AWS IoT Provisioning（W3）
 
 前置：本地已配置 AWS 凭证（`~/.aws/credentials` 与 `~/.aws/config`，区域 `ap-northeast-1`，不需要 aws CLI）。
 
@@ -88,6 +88,22 @@ go run ./cmd/provision device \
 - Windows 下 NTFS 不体现 POSIX 0600 权限（Linux 上私钥文件为 0600）；请勿把 `.local-secrets/` 拷入镜像或仓库。
 - 设备模板策略受 AWS IoT 2048 字符上限约束：`iot:Connect` 用 `${iot:Connection.Thing.ThingName}` 绑定 ClientId，Topic/Shadow 资源用 `${iot:ClientId}`（在该 Connect 约束下等价于设备自身 Thing Name）。
 
+### 4. Go Device Simulator（W4）
+
+```bash
+cd simulator
+go run ./cmd/simulator -secrets-dir ../.local-secrets -interval 60s
+# 默认发现 .local-secrets 下全部设备，并通过 DescribeEndpoint 获取东京数据端点
+```
+
+常用参数：
+- `-thing-name ef-sim-temp-001,ef-sim-temp-002`：只启动指定设备（默认全部）
+- `-interval 60s`：遥测周期；冒烟可用 `-interval 2s -count 2`（每台发 2 条后退出）
+- `-disconnect-every 20s`：定期主动断开并自动重连（验证随机退避；重连后 bootId 不变、sequence 连续）
+- `-endpoint host`：跳过 DescribeEndpoint，直接指定数据端点
+
+说明：模拟器用每设备独立 X.509 证书 mTLS 连接 8883（Client ID = Thing Name），向 `edgefleet/v1/{thingName}/telemetry` 发布 QoS 1 遥测；工具对 `*.amazonaws.com` 优先走 DoH 解析再直连（仍按原主机名校验证书），解析失败回退系统 DNS。
+
 ### 5. Frontend
 
 ```bash
@@ -103,6 +119,7 @@ API_INTERNAL_URL=http://127.0.0.1:8080 npm run dev   # http://localhost:3000
 
 ```bash
 cd backend && go vet ./... && go test ./... && go build ./...
+cd simulator && go vet ./... && go test ./... && go build ./...
 cd frontend && npm run typecheck && npm run build
 ```
 

@@ -25,6 +25,24 @@ jobs:
       - name: Build
         run: go build ./...
 
+  simulator:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: simulator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: simulator/go.mod
+          cache-dependency-path: simulator/go.sum
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+      - name: Build
+        run: go build ./...
+
   frontend:
     runs-on: ubuntu-latest
     defaults:

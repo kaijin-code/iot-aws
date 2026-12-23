@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/iot"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/kaijin-code/iot-aws/backend/internal/awsx"
 	"github.com/kaijin-code/iot-aws/backend/internal/provisioning"
 )
 
@@ -137,7 +138,10 @@ func runDevice(ctx context.Context, args []string) {
 }
 
 func loadAWSConfig(ctx context.Context, region, profile string) (aws.Config, error) {
-	opts := []func(*config.LoadOptions) error{config.WithRegion(region)}
+	opts := []func(*config.LoadOptions) error{
+		config.WithRegion(region),
+		config.WithHTTPClient(awsx.NewHTTPClient()),
+	}
 	if profile != "" {
 		opts = append(opts, config.WithSharedConfigProfile(profile))
 	}
