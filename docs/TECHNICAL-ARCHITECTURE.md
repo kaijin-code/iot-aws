@@ -229,7 +229,7 @@ V1.0 使用本地管理员脚本执行设备注册，不将私钥生成和交付
 
 1. 调用 AWS IoT 控制面 API 创建 Thing。
 2. 创建或注册 X.509 证书。
-3. 将证书关联到共享设备模板策略（由 Terraform 管理）。
+3. 将证书关联到共享设备模板策略（W10 起由 Terraform 管理；此前由 `provision policy` 子命令幂等引导创建/更新）。
 4. 将证书和 Thing 关联。
 5. 将证书、私钥、Amazon Root CA 保存到本地设备目录。
 6. 输出可登记到 Web 平台的 Thing Name、Certificate ID 和 ARN。
@@ -254,7 +254,7 @@ V1.0 使用本地管理员脚本执行设备注册，不将私钥生成和交付
 
 ### 5.3 设备策略边界
 
-所有设备共用一个设备模板策略（IoT Policy），权限通过 Thing Policy Variables 限定到设备自身；策略由 Terraform 管理，Provisioning 只负责把新证书 attach 到策略。最小权限要求：
+所有设备共用一个设备模板策略（IoT Policy），权限通过 Thing Policy Variables 限定到设备自身；策略由 Terraform 管理（W3–W9 由 `provision policy` 子命令幂等引导，W10 交由 Terraform 管理），Provisioning 只负责把新证书 attach 到策略。最小权限要求：
 
 - 仅允许使用该设备的 Thing Name 作为 MQTT Client ID。
 - 仅允许发布本设备 telemetry、events、config ACK。
@@ -263,7 +263,7 @@ V1.0 使用本地管理员脚本执行设备注册，不将私钥生成和交付
 - 不允许访问其他设备 Thing、Topic 或 Shadow。
 - 不授予 Thing Registry、证书管理或 IAM 管理权限。
 
-IoT Policy 使用 Thing Policy Variables 和明确的 Topic ARN/Topic Filter ARN。设备端 `Publish`、`Subscribe`、`Receive` 对应不同授权动作，不能只配置其中一类。
+IoT Policy 使用 Thing Policy Variables（`iot:Connect` 资源用 `${iot:Connection.Thing.ThingName}`，限定 ClientId 必须等于 Thing Name）与 `${iot:ClientId}` 拼接明确的 Topic ARN/Topic Filter ARN（IoT Policy 文档上限 2048 字符，Topic 资源使用在该 Connect 约束下等价的 ClientId 变量）；不订阅宽泛的 Shadow `/#`。设备端 `Publish`、`Subscribe`、`Receive` 对应不同授权动作，不能只配置其中一类。
 
 ### 5.4 后端 AWS 身份
 

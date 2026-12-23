@@ -35,7 +35,7 @@ func (fakeAuthRepo) FindUserBySession(_ context.Context, tokenHash string) (*aut
 }
 
 func (fakeAuthRepo) CreateSession(context.Context, string, string, time.Time) error { return nil }
-func (fakeAuthRepo) DeleteSession(context.Context, string) error                   { return nil }
+func (fakeAuthRepo) DeleteSession(context.Context, string) error                    { return nil }
 
 func newTestRouter(t *testing.T) (*gin.Engine, *fakeRepo) {
 	t.Helper()

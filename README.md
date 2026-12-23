@@ -68,7 +68,27 @@ go run ./cmd/api            # 默认监听 :8080
 | PATCH | `/api/v1/devices/{id}` | 修改设备元数据（仅 admin）：`name`/`deviceType`/`vendor`/`model`/`firmwareVersion`；`deviceCode` 与 `thingName` 不可改 |
 | POST | `/api/v1/devices/{id}/disable` | 停用设备（仅 admin，幂等），不删除历史数据 |
 
-### 3. Frontend
+### 4. AWS IoT Provisioning（W3）
+
+前置：本地已配置 AWS 凭证（`~/.aws/credentials` 与 `~/.aws/config`，区域 `ap-northeast-1`，不需要 aws CLI）。
+
+```bash
+cd backend
+go run ./cmd/provision policy
+# 创建/更新共享设备模板策略 edgefleet-device-template（幂等；w10 起由 Terraform 接管）
+
+go run ./cmd/provision device \
+  -thing-name ef-sim-temp-001,ef-sim-temp-002,ef-sim-temp-003 \
+  -secrets-dir ../.local-secrets
+# 每台设备：创建 Thing + 独立 X.509 证书（ACTIVE）→ 关联模板策略 → 证书绑定到 Thing
+# 证书/私钥/Amazon Root CA 保存到 .local-secrets/<thingName>/（已 gitignore，不要提交）
+```
+
+- 目标目录已存在时会拒绝覆盖，避免误生成新证书。
+- Windows 下 NTFS 不体现 POSIX 0600 权限（Linux 上私钥文件为 0600）；请勿把 `.local-secrets/` 拷入镜像或仓库。
+- 设备模板策略受 AWS IoT 2048 字符上限约束：`iot:Connect` 用 `${iot:Connection.Thing.ThingName}` 绑定 ClientId，Topic/Shadow 资源用 `${iot:ClientId}`（在该 Connect 约束下等价于设备自身 Thing Name）。
+
+### 5. Frontend
 
 ```bash
 cd frontend
@@ -79,7 +99,7 @@ API_INTERNAL_URL=http://127.0.0.1:8080 npm run dev   # http://localhost:3000
 - `/api/*` 与 `/health` 由 Next.js rewrites 代理到 `API_INTERNAL_URL`（默认 `http://127.0.0.1:8080`）。
 - 页面：`/login`（登录）、`/devices`（设备列表：筛选/分页/登记/编辑/停用）、`/devices/[id]`（设备详情）。
 
-### 4. 测试与 CI
+### 6. 测试与 CI
 
 ```bash
 cd backend && go vet ./... && go test ./... && go build ./...

@@ -13,7 +13,7 @@ AWS IoT 中代表一台设备身份的注册对象；Thing Name 全局唯一，�
 _避免使用_：设备对象、影子设备
 
 **设备模板策略 (Device Template Policy)**：
-所有设备共用的一份 IoT Policy，通过 Thing Policy Variables 将权限限定在每台设备自身的 Topic 与 Shadow 上。
+所有设备共用的一份 IoT Policy，把连接与 Topic/Shadow 权限限定在每台设备自身（连接时客户端 ID 必须等于 Thing Name）。
 _避免使用_：每设备策略、独立 Policy
 
 **心跳 (Heartbeat)**：
