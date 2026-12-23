@@ -1,0 +1,84 @@
+# EdgeFleet IoT
+
+工业设备远程监控与配置平台的个人学习项目（AWS IoT Core）。
+
+- 远端仓库：https://github.com/kaijin-code/iot-aws
+- 文档：[docs/PRD.md](docs/PRD.md)、[docs/TECHNICAL-ARCHITECTURE.md](docs/TECHNICAL-ARCHITECTURE.md)、[CONTEXT.md](CONTEXT.md)、[docs/adr/](docs/adr/)
+- 分支模型：`develop` 为开发分支，`main` 为基线
+
+## 目录结构
+
+```text
+backend/      Go + Gin API（cmd/api、cmd/worker、cmd/migrate）
+frontend/     Next.js + TypeScript + Ant Design
+docs/         PRD、技术架构、ADR
+```
+
+## 本地开发
+
+前置：Go 1.26+、Node.js 20+、PostgreSQL 15（本地 5432 实例）。
+
+### 1. 准备数据库
+
+可创建一个专用角色和库（在 psql 或 pgAdmin 中执行，密码自定）：
+
+```sql
+CREATE ROLE edgefleet LOGIN PASSWORD 'edgefleet';
+CREATE DATABASE edgefleet OWNER edgefleet;
+```
+
+### 2. Backend
+
+```bash
+cd backend
+export DATABASE_URL="postgres://edgefleet:edgefleet@127.0.0.1:5432/edgefleet?sslmode=disable"
+go run ./cmd/migrate up     # 首次/迁移变更后执行
+go run ./cmd/api            # 默认监听 :8080
+```
+
+环境变量（参考根目录 `.env.example`）：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `DATABASE_URL` | 必填 | PostgreSQL 连接串 |
+| `PORT` | `8080` | API 监听端口 |
+| `SESSION_TTL` | `12h` | 会话有效期 |
+| `SESSION_COOKIE_NAME` | `edgefleet_session` | 会话 Cookie 名 |
+| `COOKIE_SECURE` | `false` | V1.0 走 HTTP，保持 false |
+
+种子用户（仅本地开发用，由首个 migration 写入）：
+
+| 用户名 | 密码 | 角色 |
+|---|---|---|
+| `admin` | `admin123456` | admin（平台管理员） |
+| `operator` | `operator123456` | operator（设备运维人员） |
+| `viewer` | `viewer123456` | viewer（只读观察者） |
+
+W1 已实现接口：
+
+| Method | Path | 说明 |
+|---|---|---|
+| GET | `/health` | 健康检查（含数据库 ping） |
+| POST | `/api/v1/auth/login` | 登录，成功后下发 HttpOnly + SameSite=Lax 会话 Cookie |
+| POST | `/api/v1/auth/logout` | 登出并清除会话 |
+| GET | `/api/v1/auth/me` | 当前登录用户（需登录） |
+
+### 3. Frontend
+
+```bash
+cd frontend
+npm install
+API_INTERNAL_URL=http://127.0.0.1:8080 npm run dev   # http://localhost:3000
+```
+
+- `/api/*` 与 `/health` 由 Next.js rewrites 代理到 `API_INTERNAL_URL`（默认 `http://127.0.0.1:8080`）。
+- 页面：`/login`（登录）、`/devices`（登录后占位页，设备列表 W2 实现）。
+
+### 4. 测试与 CI
+
+```bash
+cd backend && go vet ./... && go test ./... && go build ./...
+cd frontend && npm run typecheck && npm run build
+```
+
+`.github/workflows/ci.yml` 在 push/PR 到 `main`、`develop` 时执行以上检查。
