@@ -54,7 +54,7 @@ go run ./cmd/api            # 默认监听 :8080
 | `operator` | `operator123456` | operator（设备运维人员） |
 | `viewer` | `viewer123456` | viewer（只读观察者） |
 
-W1 已实现接口：
+已实现接口：
 
 | Method | Path | 说明 |
 |---|---|---|
@@ -62,6 +62,11 @@ W1 已实现接口：
 | POST | `/api/v1/auth/login` | 登录，成功后下发 HttpOnly + SameSite=Lax 会话 Cookie |
 | POST | `/api/v1/auth/logout` | 登出并清除会话 |
 | GET | `/api/v1/auth/me` | 当前登录用户（需登录） |
+| GET | `/api/v1/devices` | 设备列表：分页 `page`/`pageSize`（默认 1/20，最大 100），筛选 `code`/`name`（模糊）、`deviceType`/`connectionStatus`（精确）；所有角色可读 |
+| POST | `/api/v1/devices` | 登记设备（仅 admin）；`deviceCode` 组织内唯一、`thingName` 全局唯一 |
+| GET | `/api/v1/devices/{id}` | 设备详情；所有角色可读 |
+| PATCH | `/api/v1/devices/{id}` | 修改设备元数据（仅 admin）：`name`/`deviceType`/`vendor`/`model`/`firmwareVersion`；`deviceCode` 与 `thingName` 不可改 |
+| POST | `/api/v1/devices/{id}/disable` | 停用设备（仅 admin，幂等），不删除历史数据 |
 
 ### 3. Frontend
 
@@ -72,7 +77,7 @@ API_INTERNAL_URL=http://127.0.0.1:8080 npm run dev   # http://localhost:3000
 ```
 
 - `/api/*` 与 `/health` 由 Next.js rewrites 代理到 `API_INTERNAL_URL`（默认 `http://127.0.0.1:8080`）。
-- 页面：`/login`（登录）、`/devices`（登录后占位页，设备列表 W2 实现）。
+- 页面：`/login`（登录）、`/devices`（设备列表：筛选/分页/登记/编辑/停用）、`/devices/[id]`（设备详情）。
 
 ### 4. 测试与 CI
 

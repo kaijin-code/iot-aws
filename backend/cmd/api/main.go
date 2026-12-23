@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/kaijin-code/iot-aws/backend/internal/config"
 	"github.com/kaijin-code/iot-aws/backend/internal/modules/auth"
+	"github.com/kaijin-code/iot-aws/backend/internal/modules/devices"
 	"github.com/kaijin-code/iot-aws/backend/internal/platform/database"
 )
 
@@ -60,6 +61,11 @@ func main() {
 
 	api := r.Group("/api/v1")
 	handler.Register(api, mw.RequireAuth())
+
+	deviceRepo := devices.NewPostgresRepository(pool)
+	deviceSvc := devices.NewService(deviceRepo)
+	deviceHandler := devices.NewHandler(deviceSvc)
+	deviceHandler.Register(api, mw.RequireAuth(), auth.RequireRoles("admin"))
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,
