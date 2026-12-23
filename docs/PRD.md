@@ -155,7 +155,7 @@ V1.0 不实现以下功能：
 - 未认证请求不能访问受保护 API。
 - 只读角色不能修改设备配置或证书状态。
 - 密码以强哈希形式保存，不存储明文。
-- Web 会话凭证不得放在 `localStorage` 中；优先使用安全 Cookie，并配置 HTTPS、HttpOnly、Secure 和适当的 SameSite 属性。
+- Web 会话凭证不得放在 `localStorage` 中；会话 Cookie 配置 HttpOnly 与 SameSite。V1.0 通过 Lightsail 静态公网 IP + HTTP 访问（不启用 Secure，HTTP 下无法生效），并以 Lightsail 防火墙仅放行管理员固定公网 IP 缓解明文传输风险。
 
 ### FR-02 设备管理
 
@@ -344,6 +344,7 @@ Web 端实时性采用初版轮询（例如每 5～10 秒刷新设备摘要，�
 - 后端 AWS 权限采用最小权限。
 - 私钥不进入 Git、镜像、数据库、Terraform State 和日志。
 - Web 管理接口执行用户身份与角色权限校验。
+- V1.0 Web 控制台通过公网 IP + HTTP 提供，Lightsail 防火墙仅放行管理员固定公网 IP；HTTPS 推迟到后续版本。
 - 配置修改留存于配置任务记录（请求人、时间、内容与结果）。
 - 默认不公开设备 Topic 和 S3 对象。
 
@@ -375,7 +376,7 @@ V1.0 目标规模：3～5 台模拟设备、60 秒一次遥测、消息体小于
 - 不购买 RDS、ECS、NAT Gateway、Timestream 或 IoT SiteWise。
 - 模拟设备默认 3 台，每台 60 秒一条遥测；压测前先测算成本。
 - Lightsail 只在 W10–W12 部署阶段创建并计费，验收后立即销毁实例与静态 IP。
-- 使用新购境外域名（年费几十元/年）。
+- 不购买域名，Web 控制台通过 Lightsail 静态公网 IP + HTTP 访问，无域名与证书费用。
 - 设置 AWS Budget 告警并每周检查 Cost Explorer/Billing。
 - AWS IoT Core 的连接、消息、Shadow/Registry、规则触发和动作分别计费；账号已无免费额度，预算不依赖免费额度。
 
@@ -395,7 +396,7 @@ V1.0 目标规模：3～5 台模拟设备、60 秒一次遥测、消息体小于
 | W8 | Lifecycle Event、在线状态（180 秒兜底）、历史趋势 | 设备监控页面 | 在线、离线和历史查询 |
 | W9 | 单元测试、集成测试、可靠性测试（重复、乱序、越权） | 测试覆盖核心链路 | 幂等与权限边界可验证 |
 | W10 | Terraform、Lightsail、SQS/IoT Rules/模板策略/IAM 资源 | IaC 部署 | 可计划、可创建、可销毁 |
-| W11 | GitHub Actions CI/CD（含自动部署）、镜像部署、域名 HTTPS、日志 | CI/CD 流水线 | 自动构建、部署、健康检查 |
+| W11 | GitHub Actions CI/CD（含自动部署）、镜像部署、IP + HTTP 访问、日志 | CI/CD 流水线 | 自动构建、部署、健康检查 |
 | W12 | 端到端测试、文档（部署/排查/费用/销毁） | V1.0 Release | 四个核心演示场景通过 |
 
 ### 开发优先级规则

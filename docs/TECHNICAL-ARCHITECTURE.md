@@ -70,7 +70,7 @@ flowchart LR
 ```text
 Web Browser
   |
-  | HTTPS
+  | HTTP
   v
 Caddy Reverse Proxy
   |--------------------------|
@@ -134,7 +134,7 @@ Go Device Simulator -- MQTT/TLS --> AWS IoT Core
 | Async Queue | SQS Standard + DLQ | 接受重复与乱序 |
 | Container | Docker | Go API、Worker、Web、PostgreSQL |
 | Compose | Docker Compose | 单机编排 |
-| Reverse Proxy | Caddy | HTTPS 与路由 |
+| Reverse Proxy | Caddy | HTTP 入口与路由（V1.0 无 HTTPS） |
 | IaC | Terraform | Lightsail、S3、SQS、IoT Rules、IAM |
 | CI/CD | GitHub Actions | 测试、构建、推送 GHCR、部署 |
 | Logs | Docker stdout + CloudWatch Logs | 按成本控制保留期 |
@@ -172,7 +172,7 @@ Lightsail Ubuntu
 
 端口原则：
 
-- 公网仅开放 TCP 80/443。
+- 公网仅开放 TCP 80（V1.0 无 HTTPS），且 80 仅允许管理员固定公网 IP 访问。
 - SSH 22 仅允许管理员固定公网 IP。
 - Next.js、Go API、PostgreSQL 不直接映射公网端口。
 - PostgreSQL 只暴露给 Docker 内部网络。
@@ -184,7 +184,7 @@ Lightsail Ubuntu
 
 | Service | 运行角色 | Network | Port |
 |---|---|---|---|
-| caddy | HTTPS 入口 | edgefleet-net | 80/443 公网 |
+| caddy | HTTP 入口（V1.0 无 HTTPS） | edgefleet-net | 80 公网（限管理员 IP） |
 | frontend | Next.js | edgefleet-net | 内部 3000 |
 | api | Go API | edgefleet-net、backend-net | 内部 8080 |
 | worker | SQS 消费和后台任务 | backend-net | 无公网端口 |
@@ -193,13 +193,13 @@ Lightsail Ubuntu
 持久化卷：
 
 - `postgres_data`：PostgreSQL 数据。
-- Caddy 数据目录：仅在使用域名和自动证书时需要持久化。
+- Caddy 数据目录：V1.0 不使用域名与自动证书，无需持久化。
 
 应用容器以非 root 用户运行；生产密钥通过主机受限文件或受控 Secret 注入，不写入镜像。
 
-### 4.4 HTTPS 与域名
+### 4.4 Web 访问方式（静态 IP + HTTP）
 
-V1.0 使用新购境外域名，将 A 记录指向 Lightsail 静态 IP，由 Caddy 自动签发并管理 TLS 证书。无域名时 IP 访问只用于临时、非敏感演示；涉及登录凭证的远程访问必须配置 HTTPS。
+V1.0 不申请域名，Web 控制台通过 Lightsail 静态公网 IP + HTTP 访问（`http://<static-ip>`），由 Caddy 作为 HTTP 反向代理。HTTP 下 Cookie 不启用 `Secure`，会话 Cookie 使用 `HttpOnly` 与 `SameSite=Lax`；为缓解明文传输风险，Lightsail 防火墙仅允许管理员固定公网 IP 访问 80 端口。后续版本如需公网 HTTPS，再购买域名并由 Caddy 自动签发证书（见 `docs/adr/0004-ip-http-web-access.md`）。
 
 ---
 
@@ -746,9 +746,9 @@ V1.0 不提供告警与设备事件查询接口（对应页面已裁剪，见 AD
 
 ### 11.2 Web 与 API 安全
 
-- 使用 HTTPS。
+- V1.0 Web 通过公网 IP + HTTP 访问（见 §4.4），以 Lightsail 防火墙限定来源 IP；HTTPS 推迟到后续版本。
 - 密码采用 bcrypt 或 Argon2id 等适用的密码哈希。
-- Cookie 使用 HttpOnly、Secure、SameSite 属性；涉及 Cookie 的状态变更请求实施 CSRF 防护。
+- Cookie 使用 HttpOnly、SameSite 属性（HTTP 下不启用 Secure）；涉及 Cookie 的状态变更请求实施 CSRF 防护。
 - API 执行 RBAC 和组织范围校验。
 - 配置变更记录操作者、时间、目标设备、旧值/新值摘要和结果。
 - 不把 AWS 密钥、设备私钥或完整证书敏感材料写入日志。
@@ -862,7 +862,7 @@ CD：
 2. 拉取目标 SHA 镜像。
 3. 更新 Compose 镜像标签。
 4. 执行 `docker compose up -d`。
-5. 调用健康检查接口。
+5. 调用健康检查接口（`http://<static-ip>/health`）。
 6. 失败时保留旧镜像标签，支持人工回滚。
 
 GitHub Actions 第三方 Action 应固定到审核过的 commit SHA 或受控版本；部署密钥只存 GitHub Secrets，不写入仓库。
@@ -881,7 +881,7 @@ GitHub Actions 第三方 Action 应固定到审核过的 commit SHA 或受控版
 | SQS | Standard Queue + DLQ | 控制消息量和保留期 |
 | CloudWatch | 短期日志保留 | 设置 3～7 天保留期 |
 | S3 | 可选少量诊断文件 | 默认私有，生命周期清理 |
-| 域名 | 新购境外域名 | 年费几十元；A 记录指向 Lightsail 静态 IP |
+| 域名/HTTPS | 不使用 | Web 通过 Lightsail 静态 IP + HTTP 访问，无域名与证书费用 |
 | NAT Gateway | 不创建 | 避免固定小时费用 |
 | ECS/RDS/Timestream | 不使用 | 超出 MVP 需要 |
 
