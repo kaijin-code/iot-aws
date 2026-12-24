@@ -53,4 +53,6 @@ type Store interface {
 	InsertTelemetry(ctx context.Context, rec TelemetryRecord) (inserted bool, err error)
 	InsertEvent(ctx context.Context, rec EventRecord) (inserted bool, err error)
 	HandleConfigAck(ctx context.Context, device *Device, ack ConfigAck) (outcome Outcome, reason string, err error)
+	TouchHeartbeat(ctx context.Context, deviceID string) error
+	UpdateConnectionStatus(ctx context.Context, device *Device, status string, eventTime time.Time) (changed bool, err error)
 }

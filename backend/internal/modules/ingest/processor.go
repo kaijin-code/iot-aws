@@ -66,6 +66,8 @@ func (p *Processor) Process(ctx context.Context, body string) (ProcessResult, er
 		return p.processEvent(ctx, env, body)
 	case "config-ack":
 		return p.processConfigAck(ctx, env, body)
+	case "lifecycle":
+		return p.processLifecycle(ctx, env, body)
 	default:
 		return ProcessResult{
 			Outcome:     OutcomeInvalid,
@@ -166,6 +168,9 @@ func (p *Processor) processTelemetry(ctx context.Context, env envelope, body str
 	if err != nil {
 		return res, err
 	}
+	if err := p.store.TouchHeartbeat(ctx, device.ID); err != nil {
+		return res, err
+	}
 	if inserted {
 		res.Outcome = OutcomeInserted
 	} else {
@@ -239,6 +244,9 @@ func (p *Processor) processEvent(ctx context.Context, env envelope, body string)
 		RawPayload:     []byte(body),
 	})
 	if err != nil {
+		return res, err
+	}
+	if err := p.store.TouchHeartbeat(ctx, device.ID); err != nil {
 		return res, err
 	}
 	if inserted {
@@ -327,7 +335,72 @@ func (p *Processor) processConfigAck(ctx context.Context, env envelope, body str
 	if err != nil {
 		return res, err
 	}
+	if err := p.store.TouchHeartbeat(ctx, device.ID); err != nil {
+		return res, err
+	}
 	res.Outcome = outcome
 	res.Reason = reason
+	return res, nil
+}
+
+type lifecyclePayload struct {
+	ClientID          string `json:"clientId"`
+	EventType         string `json:"eventType"`
+	Timestamp         *int64 `json:"timestamp"`
+	SessionIdentifier string `json:"sessionIdentifier"`
+}
+
+func (p *Processor) processLifecycle(ctx context.Context, env envelope, body string) (ProcessResult, error) {
+	res := ProcessResult{MessageType: env.MessageType, ThingName: env.ThingName}
+
+	var payload lifecyclePayload
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		res.Outcome = OutcomeInvalid
+		res.Reason = "invalid lifecycle json"
+		return res, nil
+	}
+
+	var status string
+	switch strings.ToLower(strings.TrimSpace(payload.EventType)) {
+	case "connected":
+		status = "ONLINE"
+	case "disconnected":
+		status = "OFFLINE"
+	default:
+		res.Outcome = OutcomeInvalid
+		res.Reason = "unsupported lifecycle eventType"
+		return res, nil
+	}
+
+	eventTime := time.Now().UTC()
+	if payload.Timestamp != nil && *payload.Timestamp > 0 {
+		ts := *payload.Timestamp
+		if ts >= 1_000_000_000_000 {
+			eventTime = time.UnixMilli(ts).UTC()
+		} else {
+			eventTime = time.Unix(ts, 0).UTC()
+		}
+	}
+
+	device, err := p.store.FindDeviceByThingName(ctx, env.ThingName)
+	if err != nil {
+		if errors.Is(err, ErrDeviceNotFound) {
+			res.Outcome = OutcomeInvalid
+			res.Reason = "unknown thingName"
+			return res, nil
+		}
+		return res, err
+	}
+
+	changed, err := p.store.UpdateConnectionStatus(ctx, device, status, eventTime)
+	if err != nil {
+		return res, err
+	}
+	if changed {
+		res.Outcome = OutcomeApplied
+	} else {
+		res.Outcome = OutcomeIgnored
+		res.Reason = "stale lifecycle event"
+	}
 	return res, nil
 }

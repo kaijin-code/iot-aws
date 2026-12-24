@@ -11,6 +11,7 @@ import (
 	"github.com/kaijin-code/iot-aws/backend/internal/config"
 	"github.com/kaijin-code/iot-aws/backend/internal/modules/configjobs"
 	"github.com/kaijin-code/iot-aws/backend/internal/modules/ingest"
+	"github.com/kaijin-code/iot-aws/backend/internal/modules/presence"
 	shadowclient "github.com/kaijin-code/iot-aws/backend/internal/platform/aws/shadow"
 	"github.com/kaijin-code/iot-aws/backend/internal/platform/aws/sqs"
 	"github.com/kaijin-code/iot-aws/backend/internal/platform/database"
@@ -51,6 +52,8 @@ func main() {
 	go publisher.Run(ctx)
 	watcher := configjobs.NewTimeoutWatcher(pool, cfg.ConfigAckTimeout, cfg.TimeoutScanInterval, logger)
 	go watcher.Run(ctx)
+	presenceWatcher := presence.NewWatcher(pool, cfg.HeartbeatTimeout, cfg.ConnectionScanInterval, logger)
+	go presenceWatcher.Run(ctx)
 
 	processor := ingest.NewProcessor(ingest.NewPostgresStore(pool))
 	logger.Info("worker started", "region", cfg.AWSRegion, "queue_url", consumer.QueueURL(), "max_messages", cfg.MaxMessages, "wait_seconds", cfg.WaitTimeSeconds)

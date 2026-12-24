@@ -1,0 +1,4 @@
+ALTER TABLE devices
+    ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS last_connected_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS connection_event_time TIMESTAMPTZ;

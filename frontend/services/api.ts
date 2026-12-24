@@ -128,6 +128,34 @@ export type ShadowDocument = {
   };
 };
 
+export type TelemetryPoint = {
+  id: number;
+  eventId: string;
+  bootId: string;
+  sequence: number;
+  occurredAt: string;
+  receivedAt: string;
+  temperatureC: number;
+  humidityPct: number;
+  vibrationMmS: number;
+  voltageV: number;
+  operatingState: string;
+};
+
+export type TelemetryQueryParams = {
+  from?: string;
+  to?: string;
+  page?: number;
+  pageSize?: number;
+};
+
+export type TelemetryQueryResult = {
+  items: TelemetryPoint[];
+  page: number;
+  pageSize: number;
+  total: number;
+};
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -219,6 +247,15 @@ export const deviceApi = {
     request<{ device: Device }>(`/devices/${id}/disable`, { method: "POST" }),
   getShadow: (id: string) =>
     request<{ shadow: ShadowDocument }>(`/devices/${id}/shadow`),
+  telemetry: (id: string, params: TelemetryQueryParams = {}) =>
+    request<TelemetryQueryResult>(
+      `/devices/${id}/telemetry${toQuery({
+        from: params.from,
+        to: params.to,
+        page: params.page,
+        pageSize: params.pageSize,
+      })}`,
+    ),
 };
 
 export const configJobApi = {

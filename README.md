@@ -174,7 +174,25 @@ Worker 新增环境变量：
 - `/config-jobs`：配置任务列表（状态筛选、分页）
 - 设备详情页新增 Shadow 状态与「远程配置」入口；顶栏新增「设备列表 / 配置任务」导航
 
-### 8. Frontend
+### 8. 设备在线状态与历史监控（W8）
+
+- 迁移 `000006_device_presence` 为 `devices` 增加 `last_seen_at`、`last_connected_at`、`connection_event_time`。
+- `go run ./cmd/infra ingest` 追加两条 Lifecycle Rules（`$aws/events/presence/connected/+` 与 `disconnected/+`），注入 `thingName`(topic(5)=ClientId) 与 `messageType=lifecycle`，进入同一入站队列。
+- Worker：
+  - Lifecycle Events 按事件时间防乱序更新在线状态（connected→`ONLINE`、disconnected→`OFFLINE`），**不写入** `device_events`；
+  - 任意有效上行消息（telemetry / event / config-ack）更新 `last_seen_at` 作为心跳；
+  - 心跳巡检（`CONNECTION_SCAN_INTERVAL` 默认 10s）：`ONLINE` 且 `max(last_seen_at, connection_event_time)` 超过 `HEARTBEAT_TIMEOUT`（默认 180s）→ 标记 `OFFLINE`；若新心跳晚于最近 Lifecycle 事件则兜底恢复 `ONLINE`；`UNKNOWN` 表示从未收到事件或消息。
+- API：`GET /api/v1/devices/{id}/telemetry?from=&to=&page=&pageSize=`（`from`/`to` 为 RFC3339，按 `occurred_at` 过滤，分页，所有登录角色可读）。
+- 前端：设备详情页「设备监控」卡片——最新遥测值、最近采集/接收时间、时间范围筛选（1h/24h/7d/全部）与温度/湿度/振动/电压趋势图（内置 SVG 折线，无额外依赖）；在线状态中文标签。
+
+Worker 新增环境变量：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `HEARTBEAT_TIMEOUT` | `180s` | 心跳超时判定离线 |
+| `CONNECTION_SCAN_INTERVAL` | `10s` | 在线状态巡检周期 |
+
+### 9. Frontend
 
 ```bash
 cd frontend
@@ -185,7 +203,7 @@ API_INTERNAL_URL=http://127.0.0.1:8080 npm run dev   # http://localhost:3000
 - `/api/*` 与 `/health` 由 Next.js rewrites 代理到 `API_INTERNAL_URL`（默认 `http://127.0.0.1:8080`）。
 - 页面：`/login`（登录）、`/devices`（设备列表：筛选/分页/登记/编辑/停用）、`/devices/[id]`（设备详情）。
 
-### 9. 测试与 CI
+### 10. 测试与 CI
 
 ```bash
 cd backend && go vet ./... && go test ./... && go build ./...

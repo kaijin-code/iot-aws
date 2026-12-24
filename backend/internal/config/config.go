@@ -57,14 +57,16 @@ func Load() (Config, error) {
 }
 
 type WorkerConfig struct {
-	DatabaseURL         string
-	AWSRegion           string
-	QueueURL            string
-	QueueName           string
-	MaxMessages         int32
-	WaitTimeSeconds     int32
-	ConfigAckTimeout    time.Duration
-	TimeoutScanInterval time.Duration
+	DatabaseURL            string
+	AWSRegion              string
+	QueueURL               string
+	QueueName              string
+	MaxMessages            int32
+	WaitTimeSeconds        int32
+	ConfigAckTimeout       time.Duration
+	TimeoutScanInterval    time.Duration
+	HeartbeatTimeout       time.Duration
+	ConnectionScanInterval time.Duration
 }
 
 func LoadWorker() (WorkerConfig, error) {
@@ -118,14 +120,34 @@ func LoadWorker() (WorkerConfig, error) {
 		scanInterval = d
 	}
 
+	heartbeatTimeout := 180 * time.Second
+	if raw := os.Getenv("HEARTBEAT_TIMEOUT"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			return WorkerConfig{}, errors.New("HEARTBEAT_TIMEOUT must be a positive duration")
+		}
+		heartbeatTimeout = d
+	}
+
+	connScanInterval := 10 * time.Second
+	if raw := os.Getenv("CONNECTION_SCAN_INTERVAL"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			return WorkerConfig{}, errors.New("CONNECTION_SCAN_INTERVAL must be a positive duration")
+		}
+		connScanInterval = d
+	}
+
 	return WorkerConfig{
-		DatabaseURL:         databaseURL,
-		AWSRegion:           region,
-		QueueURL:            os.Getenv("SQS_QUEUE_URL"),
-		QueueName:           queueName,
-		MaxMessages:         maxMessages,
-		WaitTimeSeconds:     waitSeconds,
-		ConfigAckTimeout:    ackTimeout,
-		TimeoutScanInterval: scanInterval,
+		DatabaseURL:            databaseURL,
+		AWSRegion:              region,
+		QueueURL:               os.Getenv("SQS_QUEUE_URL"),
+		QueueName:              queueName,
+		MaxMessages:            maxMessages,
+		WaitTimeSeconds:        waitSeconds,
+		ConfigAckTimeout:       ackTimeout,
+		TimeoutScanInterval:    scanInterval,
+		HeartbeatTimeout:       heartbeatTimeout,
+		ConnectionScanInterval: connScanInterval,
 	}, nil
 }

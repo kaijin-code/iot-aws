@@ -20,6 +20,26 @@ type fakeStore struct {
 	ackReason    string
 	ackErr       error
 	lastAck      *ConfigAck
+	touchCount   int
+	connCalls    int
+	lastStatus   string
+	lastEventAt  time.Time
+	connStale    bool
+}
+
+func (f *fakeStore) TouchHeartbeat(_ context.Context, _ string) error {
+	f.touchCount++
+	return nil
+}
+
+func (f *fakeStore) UpdateConnectionStatus(_ context.Context, _ *Device, status string, eventTime time.Time) (bool, error) {
+	f.connCalls++
+	f.lastStatus = status
+	f.lastEventAt = eventTime
+	if f.connStale {
+		return false, nil
+	}
+	return true, nil
 }
 
 func (f *fakeStore) HandleConfigAck(_ context.Context, _ *Device, ack ConfigAck) (Outcome, string, error) {
@@ -237,5 +257,70 @@ func TestProcessConfigAckInvalid(t *testing.T) {
 				t.Error("ack handler should not be called for invalid ack")
 			}
 		})
+	}
+}
+
+func TestProcessLifecycle(t *testing.T) {
+	store := newFakeStore()
+	proc := NewProcessor(store)
+
+	connected := `{"clientId":"ef-sim-temp-001","eventType":"connected","timestamp":1797920000123,"thingName":"ef-sim-temp-001","messageType":"lifecycle"}`
+	res, err := proc.Process(context.Background(), connected)
+	if err != nil || res.Outcome != OutcomeApplied {
+		t.Fatalf("connected: res=%+v err=%v", res, err)
+	}
+	if store.lastStatus != "ONLINE" || store.connCalls != 1 {
+		t.Fatalf("status=%q calls=%d", store.lastStatus, store.connCalls)
+	}
+	if !store.lastEventAt.Equal(time.UnixMilli(1797920000123).UTC()) {
+		t.Errorf("eventTime = %v", store.lastEventAt)
+	}
+	if store.touchCount != 0 {
+		t.Error("lifecycle event must not count as device heartbeat")
+	}
+
+	disconnected := `{"clientId":"ef-sim-temp-001","eventType":"disconnected","timestamp":1797920060456,"thingName":"ef-sim-temp-001","messageType":"lifecycle"}`
+	res, err = proc.Process(context.Background(), disconnected)
+	if err != nil || res.Outcome != OutcomeApplied || store.lastStatus != "OFFLINE" {
+		t.Fatalf("disconnected: res=%+v err=%v status=%q", res, err, store.lastStatus)
+	}
+
+	staleStore := newFakeStore()
+	staleStore.connStale = true
+	res, err = NewProcessor(staleStore).Process(context.Background(), connected)
+	if err != nil || res.Outcome != OutcomeIgnored || res.Reason != "stale lifecycle event" {
+		t.Fatalf("stale: res=%+v err=%v", res, err)
+	}
+
+	badStore := newFakeStore()
+	bad := `{"eventType":"heartbeat","timestamp":1,"thingName":"ef-sim-temp-001","messageType":"lifecycle"}`
+	res, err = NewProcessor(badStore).Process(context.Background(), bad)
+	if err != nil || res.Outcome != OutcomeInvalid || badStore.connCalls != 0 {
+		t.Fatalf("bad lifecycle: res=%+v err=%v calls=%d", res, err, badStore.connCalls)
+	}
+}
+
+func TestHeartbeatTouchedOnValidMessages(t *testing.T) {
+	store := newFakeStore()
+	proc := NewProcessor(store)
+
+	if _, err := proc.Process(context.Background(), validTelemetryBody); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := proc.Process(context.Background(), validEventBody); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := proc.Process(context.Background(), validAckBody); err != nil {
+		t.Fatal(err)
+	}
+	if store.touchCount != 3 {
+		t.Fatalf("touchCount = %d, want 3", store.touchCount)
+	}
+
+	if _, err := proc.Process(context.Background(), `{"thingName":"ef-sim-temp-001","messageType":"telemetry"}`); err != nil {
+		t.Fatal(err)
+	}
+	if store.touchCount != 3 {
+		t.Errorf("invalid message must not touch heartbeat, got %d", store.touchCount)
 	}
 }

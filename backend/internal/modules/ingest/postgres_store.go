@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -106,6 +107,28 @@ VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
 ON CONFLICT (device_id, event_id) DO NOTHING`,
 		rec.OrganizationID, rec.DeviceID, rec.EventID, rec.EventType, rec.Severity, rec.OccurredAt,
 		string(rec.RawPayload),
+	)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+func (s *PostgresStore) TouchHeartbeat(ctx context.Context, deviceID string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE devices SET last_seen_at = now() WHERE id = $1`, deviceID)
+	return err
+}
+
+func (s *PostgresStore) UpdateConnectionStatus(ctx context.Context, device *Device, status string, eventTime time.Time) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+UPDATE devices
+SET connection_status = $2,
+    connection_event_time = $3,
+    last_connected_at = CASE WHEN $2 = 'ONLINE' THEN $3 ELSE last_connected_at END,
+    updated_at = now()
+WHERE id = $1
+  AND (connection_event_time IS NULL OR connection_event_time <= $3)`,
+		device.ID, status, eventTime,
 	)
 	if err != nil {
 		return false, err

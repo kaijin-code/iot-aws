@@ -22,14 +22,16 @@ import (
 )
 
 const (
-	defaultRegion     = "ap-northeast-1"
-	queueName         = "edgefleet-ingest"
-	dlqName           = "edgefleet-ingest-dlq"
-	ruleRoleName      = "edgefleet-iot-rule-role"
-	telemetryRuleName = "edgefleet_telemetry_to_sqs"
-	eventsRuleName    = "edgefleet_events_to_sqs"
-	configAckRuleName = "edgefleet_config_ack_to_sqs"
-	maxReceiveCount   = 5
+	defaultRegion                 = "ap-northeast-1"
+	queueName                     = "edgefleet-ingest"
+	dlqName                       = "edgefleet-ingest-dlq"
+	ruleRoleName                  = "edgefleet-iot-rule-role"
+	telemetryRuleName             = "edgefleet_telemetry_to_sqs"
+	eventsRuleName                = "edgefleet_events_to_sqs"
+	configAckRuleName             = "edgefleet_config_ack_to_sqs"
+	lifecycleConnectedRuleName    = "edgefleet_lifecycle_connected_to_sqs"
+	lifecycleDisconnectedRuleName = "edgefleet_lifecycle_disconnected_to_sqs"
+	maxReceiveCount               = 5
 )
 
 func main() {
@@ -90,12 +92,26 @@ func main() {
 		fatal(fmt.Errorf("config ack rule: %w", err))
 	}
 
+	lifecycleConnectedSQL := "SELECT *, topic(5) AS thingName, 'lifecycle' AS messageType FROM '$aws/events/presence/connected/+'"
+	lifecycleConnectedStatus, err := ensureRule(ctx, iotClient, lifecycleConnectedRuleName, lifecycleConnectedSQL, queueURL, roleARN)
+	if err != nil {
+		fatal(fmt.Errorf("lifecycle connected rule: %w", err))
+	}
+
+	lifecycleDisconnectedSQL := "SELECT *, topic(5) AS thingName, 'lifecycle' AS messageType FROM '$aws/events/presence/disconnected/+'"
+	lifecycleDisconnectedStatus, err := ensureRule(ctx, iotClient, lifecycleDisconnectedRuleName, lifecycleDisconnectedSQL, queueURL, roleARN)
+	if err != nil {
+		fatal(fmt.Errorf("lifecycle disconnected rule: %w", err))
+	}
+
 	fmt.Printf("dlq:   %s (%s)\n", dlqName, dlqARN)
 	fmt.Printf("queue: %s URL=%s ARN=%s\n", queueName, queueURL, queueARN)
 	fmt.Printf("role:  %s ARN=%s\n", ruleRoleName, roleARN)
 	fmt.Printf("rule:  %s: %s\n", telemetryRuleName, telemetryStatus)
 	fmt.Printf("rule:  %s: %s\n", eventsRuleName, eventsStatus)
 	fmt.Printf("rule:  %s: %s\n", configAckRuleName, configAckStatus)
+	fmt.Printf("rule:  %s: %s\n", lifecycleConnectedRuleName, lifecycleConnectedStatus)
+	fmt.Printf("rule:  %s: %s\n", lifecycleDisconnectedRuleName, lifecycleDisconnectedStatus)
 	fmt.Printf("dlq url: %s\n", dlqURL)
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/kaijin-code/iot-aws/backend/internal/modules/auth"
 	"github.com/kaijin-code/iot-aws/backend/internal/modules/configjobs"
 	"github.com/kaijin-code/iot-aws/backend/internal/modules/devices"
+	"github.com/kaijin-code/iot-aws/backend/internal/modules/telemetry"
 	shadowclient "github.com/kaijin-code/iot-aws/backend/internal/platform/aws/shadow"
 	"github.com/kaijin-code/iot-aws/backend/internal/platform/database"
 )
@@ -78,6 +79,11 @@ func main() {
 	configJobSvc := configjobs.NewService(configJobRepo, shadowClient)
 	configJobHandler := configjobs.NewHandler(configJobSvc)
 	configJobHandler.Register(api, mw.RequireAuth(), auth.RequireRoles("admin", "operator"))
+
+	telemetryRepo := telemetry.NewPostgresRepository(pool)
+	telemetrySvc := telemetry.NewService(telemetryRepo)
+	telemetryHandler := telemetry.NewHandler(telemetrySvc)
+	telemetryHandler.Register(api, mw.RequireAuth())
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,
