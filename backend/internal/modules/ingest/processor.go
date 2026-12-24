@@ -1,0 +1,246 @@
+package ingest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+type Outcome string
+
+const (
+	OutcomeInserted  Outcome = "inserted"
+	OutcomeDuplicate Outcome = "duplicate"
+	OutcomeInvalid   Outcome = "invalid"
+)
+
+type ProcessResult struct {
+	Outcome     Outcome
+	MessageType string
+	ThingName   string
+	EventID     string
+	Reason      string
+}
+
+type Processor struct {
+	store Store
+}
+
+func NewProcessor(store Store) *Processor {
+	return &Processor{store: store}
+}
+
+type envelope struct {
+	MessageType string `json:"messageType"`
+	ThingName   string `json:"thingName"`
+}
+
+func (p *Processor) Process(ctx context.Context, body string) (ProcessResult, error) {
+	var env envelope
+	if err := json.Unmarshal([]byte(body), &env); err != nil {
+		return ProcessResult{Outcome: OutcomeInvalid, Reason: "invalid json"}, nil
+	}
+	env.MessageType = strings.TrimSpace(env.MessageType)
+	env.ThingName = strings.TrimSpace(env.ThingName)
+	if env.MessageType == "" || env.ThingName == "" {
+		return ProcessResult{
+			Outcome:     OutcomeInvalid,
+			MessageType: env.MessageType,
+			ThingName:   env.ThingName,
+			Reason:      "missing messageType or thingName",
+		}, nil
+	}
+
+	switch env.MessageType {
+	case "telemetry":
+		return p.processTelemetry(ctx, env, body)
+	case "event":
+		return p.processEvent(ctx, env, body)
+	default:
+		return ProcessResult{
+			Outcome:     OutcomeInvalid,
+			MessageType: env.MessageType,
+			ThingName:   env.ThingName,
+			Reason:      fmt.Sprintf("unsupported messageType %q", env.MessageType),
+		}, nil
+	}
+}
+
+type telemetryPayload struct {
+	SchemaVersion int    `json:"schemaVersion"`
+	EventID       string `json:"eventId"`
+	BootID        string `json:"bootId"`
+	Sequence      int64  `json:"sequence"`
+	DeviceTime    string `json:"deviceTime"`
+	Metrics       *struct {
+		TemperatureC *float64 `json:"temperatureC"`
+		HumidityPct  *float64 `json:"humidityPct"`
+		VibrationMmS *float64 `json:"vibrationMmS"`
+		VoltageV     *float64 `json:"voltageV"`
+	} `json:"metrics"`
+	Status *struct {
+		OperatingState string `json:"operatingState"`
+	} `json:"status"`
+}
+
+func validateTelemetry(p *telemetryPayload) string {
+	if p.SchemaVersion != 1 {
+		return "unsupported schemaVersion"
+	}
+	if !uuidPattern.MatchString(p.EventID) {
+		return "invalid eventId"
+	}
+	if !uuidPattern.MatchString(p.BootID) {
+		return "invalid bootId"
+	}
+	if p.Sequence <= 0 {
+		return "sequence must be positive"
+	}
+	if _, err := time.Parse(time.RFC3339, p.DeviceTime); err != nil {
+		return "invalid deviceTime"
+	}
+	if p.Metrics == nil ||
+		p.Metrics.TemperatureC == nil ||
+		p.Metrics.HumidityPct == nil ||
+		p.Metrics.VibrationMmS == nil ||
+		p.Metrics.VoltageV == nil {
+		return "missing metrics field"
+	}
+	if p.Status == nil || strings.TrimSpace(p.Status.OperatingState) == "" {
+		return "missing status.operatingState"
+	}
+	return ""
+}
+
+func (p *Processor) processTelemetry(ctx context.Context, env envelope, body string) (ProcessResult, error) {
+	res := ProcessResult{MessageType: env.MessageType, ThingName: env.ThingName}
+
+	var payload telemetryPayload
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		res.Outcome = OutcomeInvalid
+		res.Reason = "invalid telemetry json"
+		return res, nil
+	}
+	res.EventID = payload.EventID
+	if reason := validateTelemetry(&payload); reason != "" {
+		res.Outcome = OutcomeInvalid
+		res.Reason = reason
+		return res, nil
+	}
+
+	occurredAt, _ := time.Parse(time.RFC3339, payload.DeviceTime)
+	device, err := p.store.FindDeviceByThingName(ctx, env.ThingName)
+	if err != nil {
+		if errors.Is(err, ErrDeviceNotFound) {
+			res.Outcome = OutcomeInvalid
+			res.Reason = "unknown thingName"
+			return res, nil
+		}
+		return res, err
+	}
+
+	inserted, err := p.store.InsertTelemetry(ctx, TelemetryRecord{
+		OrganizationID: device.OrganizationID,
+		DeviceID:       device.ID,
+		EventID:        payload.EventID,
+		BootID:         payload.BootID,
+		Sequence:       payload.Sequence,
+		OccurredAt:     occurredAt,
+		TemperatureC:   *payload.Metrics.TemperatureC,
+		HumidityPct:    *payload.Metrics.HumidityPct,
+		VibrationMmS:   *payload.Metrics.VibrationMmS,
+		VoltageV:       *payload.Metrics.VoltageV,
+		OperatingState: payload.Status.OperatingState,
+		RawPayload:     []byte(body),
+	})
+	if err != nil {
+		return res, err
+	}
+	if inserted {
+		res.Outcome = OutcomeInserted
+	} else {
+		res.Outcome = OutcomeDuplicate
+	}
+	return res, nil
+}
+
+type eventPayload struct {
+	SchemaVersion int             `json:"schemaVersion"`
+	EventID       string          `json:"eventId"`
+	EventType     string          `json:"eventType"`
+	Severity      string          `json:"severity"`
+	DeviceTime    string          `json:"deviceTime"`
+	Details       json.RawMessage `json:"details"`
+}
+
+func validateEvent(p *eventPayload) string {
+	if p.SchemaVersion != 1 {
+		return "unsupported schemaVersion"
+	}
+	if !uuidPattern.MatchString(p.EventID) {
+		return "invalid eventId"
+	}
+	if strings.TrimSpace(p.EventType) == "" || len(p.EventType) > 64 {
+		return "invalid eventType"
+	}
+	if strings.TrimSpace(p.Severity) == "" || len(p.Severity) > 16 {
+		return "invalid severity"
+	}
+	if _, err := time.Parse(time.RFC3339, p.DeviceTime); err != nil {
+		return "invalid deviceTime"
+	}
+	return ""
+}
+
+func (p *Processor) processEvent(ctx context.Context, env envelope, body string) (ProcessResult, error) {
+	res := ProcessResult{MessageType: env.MessageType, ThingName: env.ThingName}
+
+	var payload eventPayload
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		res.Outcome = OutcomeInvalid
+		res.Reason = "invalid event json"
+		return res, nil
+	}
+	res.EventID = payload.EventID
+	if reason := validateEvent(&payload); reason != "" {
+		res.Outcome = OutcomeInvalid
+		res.Reason = reason
+		return res, nil
+	}
+
+	occurredAt, _ := time.Parse(time.RFC3339, payload.DeviceTime)
+	device, err := p.store.FindDeviceByThingName(ctx, env.ThingName)
+	if err != nil {
+		if errors.Is(err, ErrDeviceNotFound) {
+			res.Outcome = OutcomeInvalid
+			res.Reason = "unknown thingName"
+			return res, nil
+		}
+		return res, err
+	}
+
+	inserted, err := p.store.InsertEvent(ctx, EventRecord{
+		OrganizationID: device.OrganizationID,
+		DeviceID:       device.ID,
+		EventID:        payload.EventID,
+		EventType:      strings.TrimSpace(payload.EventType),
+		Severity:       strings.TrimSpace(payload.Severity),
+		OccurredAt:     occurredAt,
+		RawPayload:     []byte(body),
+	})
+	if err != nil {
+		return res, err
+	}
+	if inserted {
+		res.Outcome = OutcomeInserted
+	} else {
+		res.Outcome = OutcomeDuplicate
+	}
+	return res, nil
+}

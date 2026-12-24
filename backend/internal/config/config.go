@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"os"
+	"strconv"
 	"time"
 )
 
@@ -45,5 +46,57 @@ func Load() (Config, error) {
 		SessionTTL:   ttl,
 		CookieName:   cookieName,
 		CookieSecure: os.Getenv("COOKIE_SECURE") == "true",
+	}, nil
+}
+
+type WorkerConfig struct {
+	DatabaseURL     string
+	AWSRegion       string
+	QueueURL        string
+	QueueName       string
+	MaxMessages     int32
+	WaitTimeSeconds int32
+}
+
+func LoadWorker() (WorkerConfig, error) {
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		return WorkerConfig{}, errors.New("DATABASE_URL is required")
+	}
+
+	region := os.Getenv("AWS_REGION")
+	if region == "" {
+		region = "ap-northeast-1"
+	}
+	queueName := os.Getenv("SQS_QUEUE_NAME")
+	if queueName == "" {
+		queueName = "edgefleet-ingest"
+	}
+
+	maxMessages := int32(10)
+	if raw := os.Getenv("WORKER_MAX_MESSAGES"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 || v > 10 {
+			return WorkerConfig{}, errors.New("WORKER_MAX_MESSAGES must be between 1 and 10")
+		}
+		maxMessages = int32(v)
+	}
+
+	waitSeconds := int32(20)
+	if raw := os.Getenv("WORKER_WAIT_SECONDS"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 || v > 20 {
+			return WorkerConfig{}, errors.New("WORKER_WAIT_SECONDS must be between 0 and 20")
+		}
+		waitSeconds = int32(v)
+	}
+
+	return WorkerConfig{
+		DatabaseURL:     databaseURL,
+		AWSRegion:       region,
+		QueueURL:        os.Getenv("SQS_QUEUE_URL"),
+		QueueName:       queueName,
+		MaxMessages:     maxMessages,
+		WaitTimeSeconds: waitSeconds,
 	}, nil
 }

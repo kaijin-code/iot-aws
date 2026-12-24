@@ -104,7 +104,33 @@ go run ./cmd/simulator -secrets-dir ../.local-secrets -interval 60s
 
 说明：模拟器用每设备独立 X.509 证书 mTLS 连接 8883（Client ID = Thing Name），向 `edgefleet/v1/{thingName}/telemetry` 发布 QoS 1 遥测；工具对 `*.amazonaws.com` 优先走 DoH 解析再直连（仍按原主机名校验证书），解析失败回退系统 DNS。
 
-### 5. Frontend
+### 5. 遥测接入与 Worker（W5）
+
+```bash
+# 1) 数据库迁移（新增 device_telemetry / device_events）
+cd backend && go run ./cmd/migrate up
+
+# 2) 创建/更新 AWS 资源：DLQ、主队列 edgefleet-ingest、IoT Rule（telemetry/events）与规则角色
+go run ./cmd/infra ingest
+
+# 3) 启动 Worker（消费 SQS → 校验/去重 → 写入 PostgreSQL）
+go run ./cmd/worker
+```
+
+Worker 环境变量：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `DATABASE_URL` | 必填 | PostgreSQL 连接串 |
+| `AWS_REGION` | `ap-northeast-1` | SQS 区域 |
+| `SQS_QUEUE_NAME` | `edgefleet-ingest` | 未提供 `SQS_QUEUE_URL` 时按名称查队列 URL |
+| `SQS_QUEUE_URL` | 空 | 直接指定队列 URL（可选） |
+| `WORKER_MAX_MESSAGES` | `10` | 每次 ReceiveMessage 最大条数（1–10） |
+| `WORKER_WAIT_SECONDS` | `20` | 长轮询等待秒数（0–20） |
+
+处理规则：`messageType` 为 `telemetry` / `event`，均由 Rule SQL 注入；非法 JSON、字段校验失败或未知 thingName 会记录结构化日志后删除消息（不入库）；重复 `eventId` 视为幂等成功并删除；数据库临时错误不删除消息，由 SQS 重试，超过 5 次进入 DLQ。遥测表以 `(device_id, event_id)` 与 `(device_id, boot_id, sequence)` 唯一约束兜底。
+
+### 6. Frontend
 
 ```bash
 cd frontend
@@ -115,7 +141,7 @@ API_INTERNAL_URL=http://127.0.0.1:8080 npm run dev   # http://localhost:3000
 - `/api/*` 与 `/health` 由 Next.js rewrites 代理到 `API_INTERNAL_URL`（默认 `http://127.0.0.1:8080`）。
 - 页面：`/login`（登录）、`/devices`（设备列表：筛选/分页/登记/编辑/停用）、`/devices/[id]`（设备详情）。
 
-### 6. 测试与 CI
+### 7. 测试与 CI
 
 ```bash
 cd backend && go vet ./... && go test ./... && go build ./...
