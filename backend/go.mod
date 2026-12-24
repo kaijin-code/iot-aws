@@ -5,7 +5,6 @@ go 1.26.3
 require (
 	github.com/aws/aws-sdk-go-v2 v1.51.2
 	github.com/aws/aws-sdk-go-v2/config v1.34.3
-	github.com/aws/aws-sdk-go-v2/service/iam v1.72.3
 	github.com/aws/aws-sdk-go-v2/service/iot v1.86.3
 	github.com/aws/aws-sdk-go-v2/service/iotdataplane v1.44.3
 	github.com/aws/aws-sdk-go-v2/service/sqs v1.55.3

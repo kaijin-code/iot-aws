@@ -27,7 +27,7 @@
 3. 通过 Device Shadow 实现云端期望状态与设备实际状态同步。
 4. 通过 IoT Rules、SQS 和 Go Worker 解耦设备消息接入与业务处理。
 5. 使用 PostgreSQL 保存设备元数据、遥测历史、配置任务和事件记录。
-6. 通过 Terraform、Docker Compose 和 GitHub Actions 完成基础设施与应用交付。
+6. 通过 AWS CDK、Docker Compose 和 GitHub Actions 完成基础设施与应用交付。
 7. 在单台低规格 Lightsail 实例和小规模模拟设备下控制成本。
 
 ### 1.2 架构原则
@@ -113,7 +113,7 @@ Go Device Simulator -- MQTT/TLS --> AWS IoT Core
 | AWS IoT Core | 设备认证、MQTT Broker、Shadow、Rules | 历史遥测数据库 |
 | SQS | 缓冲和投递异步消息 | 顺序保证、业务幂等 |
 | PostgreSQL | 业务主数据、遥测、任务、事件 | MQTT Broker |
-| Terraform | 管理云基础设施 | 存储设备私钥和应用运行数据 |
+| AWS CDK | 管理云基础设施（CloudFormation） | 存储设备私钥和应用运行数据 |
 
 ---
 
@@ -135,11 +135,11 @@ Go Device Simulator -- MQTT/TLS --> AWS IoT Core
 | Container | Docker | Go API、Worker、Web、PostgreSQL |
 | Compose | Docker Compose | 单机编排 |
 | Reverse Proxy | Caddy | HTTP 入口与路由（V1.0 无 HTTPS） |
-| IaC | Terraform | Lightsail、S3、SQS、IoT Rules、IAM |
+| IaC | AWS CDK v2（TypeScript） | Lightsail、SQS、IoT Rules/Policy、IAM、CloudWatch |
 | CI/CD | GitHub Actions | 测试、构建、推送 GHCR、部署 |
 | Logs | Docker stdout + CloudWatch Logs | 按成本控制保留期 |
 
-版本原则：Go、Node.js、Next.js、PostgreSQL、Terraform Provider 和 Docker 基础镜像版本在代码中固定；升级通过 PR 验证，不使用漂移的 `latest` 作为生产依赖版本。
+版本原则：Go、Node.js、Next.js、PostgreSQL、aws-cdk-lib 和 Docker 基础镜像版本在代码中固定；升级通过 PR 验证，不使用漂移的 `latest` 作为生产依赖版本。
 
 ---
 
@@ -229,7 +229,7 @@ V1.0 使用本地管理员脚本执行设备注册，不将私钥生成和交付
 
 1. 调用 AWS IoT 控制面 API 创建 Thing。
 2. 创建或注册 X.509 证书。
-3. 将证书关联到共享设备模板策略（W10 起由 Terraform 管理；此前由 `provision policy` 子命令幂等引导创建/更新）。
+3. 将证书关联到共享设备模板策略（W10 起由 AWS CDK `EdgeFleetCoreStack` 管理；此前由 `provision policy` 子命令幂等引导创建/更新）。
 4. 将证书和 Thing 关联。
 5. 将证书、私钥、Amazon Root CA 保存到本地设备目录。
 6. 输出可登记到 Web 平台的 Thing Name、Certificate ID 和 ARN。
@@ -248,13 +248,13 @@ V1.0 使用本地管理员脚本执行设备注册，不将私钥生成和交付
 
 - `.local-secrets/` 必须加入 `.gitignore`。
 - 私钥文件权限设为当前用户可读写，禁止其他用户访问。
-- 私钥不得进入 Docker Build Context、镜像、Terraform State、数据库和 CI 日志。
+- 私钥不得进入 Docker Build Context、镜像、IaC/CloudFormation 参数、数据库和 CI 日志。
 - Provisioning 脚本不能打印私钥内容。
 - 设备停用时先停用证书，再清理 Thing 关联；删除资源前确认是否需要保留历史数据。
 
 ### 5.3 设备策略边界
 
-所有设备共用一个设备模板策略（IoT Policy），权限通过 Thing Policy Variables 限定到设备自身；策略由 Terraform 管理（W3–W9 由 `provision policy` 子命令幂等引导，W10 交由 Terraform 管理），Provisioning 只负责把新证书 attach 到策略。最小权限要求：
+所有设备共用一个设备模板策略（IoT Policy），权限通过 Thing Policy Variables 限定到设备自身；策略由 AWS CDK 管理（W3–W9 由 `provision policy` 子命令幂等引导，W10 交由 CDK `EdgeFleetCoreStack` 管理），Provisioning 只负责把新证书 attach 到策略。最小权限要求：
 
 - 仅允许使用该设备的 Thing Name 作为 MQTT Client ID。
 - 仅允许发布本设备 telemetry、events、config ACK。
@@ -760,7 +760,7 @@ V1.0 不提供告警与设备事件查询接口（对应页面已裁剪，见 AD
 - Go API 使用最小权限身份更新和读取目标 Shadow。
 - Worker 只获取所需队列和日志权限。
 - Lightsail 主机凭证文件由 root 管理、只读挂载给需要的容器。
-- Terraform State 不进入 Git。
+- IaC 产物（`cdk.out/`）不进入 Git；CDK 状态由 CloudFormation 管理。
 - 对管理密钥设置轮换与清理流程。
 
 ---
@@ -811,41 +811,34 @@ V1.0 不提供告警与设备事件查询接口（对应页面已裁剪，见 AD
 
 ---
 
-## 13. Terraform 与 CI/CD
+## 13. AWS CDK 与 CI/CD
 
-### 13.1 Terraform 资源边界
+### 13.1 CDK 资源边界
 
-建议 Terraform 管理：
+`EdgeFleetCoreStack`（W10 已部署）管理：
 
-- Lightsail Instance、Static IP 和实例防火墙（仅 W10–W12 部署阶段创建）。
-- SQS 入站队列 `edgefleet-ingest`（Standard）与 DLQ、Redrive Policy。
-- IoT Rules（telemetry / events / config ACK / lifecycle）与其专用 IAM Role。
-- 设备模板策略（共享 IoT Policy，基于 Thing Policy Variables）。
-- CloudWatch Log Group 和必要告警。
-- 可选 S3 Bucket（日志归档/诊断文件，不存设备私钥）。
+- SQS 入站队列 `edgefleet-ingest`（Standard）与 DLQ `edgefleet-ingest-dlq`、Redrive Policy（maxReceiveCount=5）。
+- IoT Rules（telemetry / events / config ACK / lifecycle connected / lifecycle disconnected）与其专用 IAM Role `edgefleet-iot-rule-role`。
+- 设备模板策略（共享 IoT Policy `edgefleet-device-template`，基于 Thing Policy Variables）。
+- CloudWatch Log Group `/edgefleet/v1/app`（保留期 7 天）。
 
-设备 Thing、设备证书与每设备私钥通过 Provisioning 脚本创建，避免私钥进入 Terraform State。对于少量演示设备，也可用脚本输出 Terraform 管理之外的资源 ID。
+`EdgeFleetLightsailStack`（W10 仅 synth，不部署；W11 应用部署时再 deploy，验收后 destroy）管理：
 
-### 13.2 Terraform 目录
+- Lightsail Instance（2GB 套餐 `small_3_0`、Ubuntu 24.04）、Static IP 及实例防火墙（80/22 仅放行 `adminCidr` 上下文配置）。
+
+设备 Thing、设备证书与每设备私钥仍通过 Provisioning 程序创建，不进入 IaC/CloudFormation；Provisioning 只把新证书 attach 到 CDK 管理的模板策略。
+
+### 13.2 CDK 目录
 
 ```text
-terraform/
-  environments/
-    dev/
-      main.tf
-      variables.tf
-      outputs.tf
-      terraform.tfvars.example
-  modules/
-    lightsail/
-    iot_rules/
-    iot_policy/
-    sqs/
-    iam/
-    cloudwatch/
+infra/
+  bin/edgefleet.ts        # 入口：注册 CoreStack 与 LightsailStack
+  lib/core-stack.ts       # SQS/DLQ、IoT Rules、模板策略、规则角色、日志组
+  lib/lightsail-stack.ts  # Lightsail 实例、静态 IP、防火墙（延后部署）
+  cdk.json                # context: account / region / adminCidr
 ```
 
-状态文件使用本地 State 起步并妥善备份；不得提交版本库。后续如使用远程 S3 Backend，应配置加密、访问控制、版本管理和状态锁方案，并评估额外费用。
+CDK 状态由 CloudFormation Stack 管理，无需本地 state 文件；`cdk.out/` 不提交版本库。首次部署前执行一次 `npx cdk bootstrap aws://<account>/ap-northeast-1`。
 
 ### 13.3 GitHub Actions
 
@@ -984,9 +977,9 @@ iot-aws/
 │   ├── internal/shadow/
 │   ├── internal/telemetry/
 │   └── internal/device/
-├── terraform/
-│   ├── environments/dev/
-│   └── modules/
+├── infra/
+│   ├── bin/
+│   └── lib/
 ├── deployments/
 │   ├── docker/
 │   └── scripts/

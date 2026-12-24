@@ -9,9 +9,11 @@
 ## 目录结构
 
 ```text
-backend/      Go + Gin API（cmd/api、cmd/worker、cmd/migrate）
+backend/      Go + Gin API / Worker / Migration / Provisioning CLI
 frontend/     Next.js + TypeScript + Ant Design
+infra/        AWS CDK v2（TypeScript）基础设施
 docs/         PRD、技术架构、ADR
+simulator/    Go Device Simulator
 ```
 
 ## 本地开发
@@ -75,7 +77,7 @@ go run ./cmd/api            # 默认监听 :8080
 ```bash
 cd backend
 go run ./cmd/provision policy
-# 创建/更新共享设备模板策略 edgefleet-device-template（幂等；w10 起由 Terraform 接管）
+# 创建/更新共享设备模板策略 edgefleet-device-template（幂等；W10 起由 AWS CDK EdgeFleetCoreStack 管理）
 
 go run ./cmd/provision device \
   -thing-name ef-sim-temp-001,ef-sim-temp-002,ef-sim-temp-003 \
@@ -110,8 +112,8 @@ go run ./cmd/simulator -secrets-dir ../.local-secrets -interval 60s
 # 1) 数据库迁移（新增 device_telemetry / device_events）
 cd backend && go run ./cmd/migrate up
 
-# 2) 创建/更新 AWS 资源：DLQ、主队列 edgefleet-ingest、IoT Rule（telemetry/events）与规则角色
-go run ./cmd/infra ingest
+# 2) AWS 资源（DLQ、主队列 edgefleet-ingest、IoT Rules、规则角色、设备模板策略）由 CDK EdgeFleetCoreStack 管理，见 W10
+#    变更后：cd ../infra && npx cdk deploy EdgeFleetCoreStack --require-approval never
 
 # 3) 启动 Worker（消费 SQS → 校验/去重 → 写入 PostgreSQL）
 go run ./cmd/worker
@@ -135,7 +137,7 @@ Worker 环境变量：
 ```bash
 cd backend
 go run ./cmd/migrate up      # 新增 config_jobs、outbox_events、device_shadow_snapshots
-go run ./cmd/infra ingest    # 追加 config/ack IoT Rule
+# config/ack IoT Rule 已包含在 EdgeFleetCoreStack 中（见 W10）
 go run ./cmd/api             # 终端 A
 go run ./cmd/worker          # 终端 B（SQS 消费 + Outbox 发布）
 cd ../simulator && go run ./cmd/simulator -thing-name ef-sim-temp-001 -secrets-dir ../.local-secrets -interval 60s
@@ -177,7 +179,7 @@ Worker 新增环境变量：
 ### 8. 设备在线状态与历史监控（W8）
 
 - 迁移 `000006_device_presence` 为 `devices` 增加 `last_seen_at`、`last_connected_at`、`connection_event_time`。
-- `go run ./cmd/infra ingest` 追加两条 Lifecycle Rules（`$aws/events/presence/connected/+` 与 `disconnected/+`），注入 `thingName`(topic(5)=ClientId) 与 `messageType=lifecycle`，进入同一入站队列。
+- `EdgeFleetCoreStack` 包含两条 Lifecycle Rules（`$aws/events/presence/connected/+` 与 `disconnected/+`），注入 `thingName`(topic(5)=ClientId) 与 `messageType=lifecycle`，进入同一入站队列（见 W10）。
 - Worker：
   - Lifecycle Events 按事件时间防乱序更新在线状态（connected→`ONLINE`、disconnected→`OFFLINE`），**不写入** `device_events`；
   - 任意有效上行消息（telemetry / event / config-ack）更新 `last_seen_at` 作为心跳；
@@ -222,7 +224,24 @@ TEST_DATABASE_URL="postgres://postgres:<password>@127.0.0.1:5432/edgefleet_test?
 
 CI：`.github/workflows/ci.yml` 的 backend job 启动 PostgreSQL 15 service 并设置 `TEST_DATABASE_URL`，自动执行单元 + 集成测试；simulator 与 frontend job 照常运行。
 
-### 10. Frontend
+### 10. AWS CDK 基础设施（W10）
+
+IaC 使用 AWS CDK v2 + TypeScript（见 `docs/adr/0005-iac-aws-cdk-and-deferred-lightsail.md`），位于 `infra/`：
+
+```bash
+cd infra
+npm install
+npx cdk bootstrap aws://770486708290/ap-northeast-1     # 首次执行（已执行，创建 CDKToolkit stack）
+npx cdk synth                                           # 本地合成模板，不需要 AWS 凭证
+npx cdk deploy EdgeFleetCoreStack --require-approval never
+```
+
+- `EdgeFleetCoreStack`（W10 已部署）：SQS 主队列 `edgefleet-ingest` + DLQ `edgefleet-ingest-dlq`（maxReceiveCount=5）、IoT 规则角色 `edgefleet-iot-rule-role`、5 条 IoT Rules（telemetry / events / config-ack / lifecycle connected / lifecycle disconnected）、设备模板策略 `edgefleet-device-template`、CloudWatch Log Group `/edgefleet/v1/app`。
+- `EdgeFleetLightsailStack`（仅 synth，**未部署**）：Lightsail 2GB 实例（`small_3_0`，Ubuntu 24.04）+ 静态 IP + 防火墙（80/22 仅放行 `adminCidr` 上下文，当前 `cdk.json` 默认 `0.0.0.0/0`，W11 部署前改为管理员公网 IP）。推迟到 W11 应用部署时再 `npx cdk deploy EdgeFleetLightsailStack --require-approval never`，验收后 `npx cdk destroy EdgeFleetLightsailStack`。
+- 清理：`npx cdk destroy EdgeFleetCoreStack`（会删除队列、规则、模板策略等，先停 Worker 与模拟器）。
+- CDK 状态由 CloudFormation Stack 管理，无本地 state 文件；`infra/cdk.out/` 已 gitignore。
+
+### 11. Frontend
 
 ```bash
 cd frontend
@@ -233,7 +252,7 @@ API_INTERNAL_URL=http://127.0.0.1:8080 npm run dev   # http://localhost:3000
 - `/api/*` 与 `/health` 由 Next.js rewrites 代理到 `API_INTERNAL_URL`（默认 `http://127.0.0.1:8080`）。
 - 页面：`/login`（登录）、`/devices`（设备列表：筛选/分页/登记/编辑/停用）、`/devices/[id]`（设备详情）。
 
-### 11. 测试与 CI 命令
+### 12. 测试与 CI 命令
 
 ```bash
 cd backend && go vet ./... && go test ./... && go build ./...

@@ -19,12 +19,17 @@ frontend/out/
 npm-debug.log*
 *.tsbuildinfo
 
-# Terraform
+# Terraform (legacy, unused after ADR-0005)
 .terraform/
 *.tfstate
 *.tfstate.*
 *.tfplan
 crash.log
+
+# AWS CDK
+infra/cdk.out/
+infra/dist/
+cdk.out/
 
 # IDE / OS
 .idea/

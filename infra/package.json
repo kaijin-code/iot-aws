@@ -1,0 +1,21 @@
+{
+  "name": "edgefleet-infra",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "synth": "cdk synth",
+    "deploy:core": "cdk deploy EdgeFleetCoreStack --require-approval never",
+    "deploy:lightsail": "cdk deploy EdgeFleetLightsailStack --require-approval never",
+    "destroy:core": "cdk destroy EdgeFleetCoreStack --force"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "2.279.0",
+    "constructs": "^10.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "aws-cdk": "2.1148.0",
+    "ts-node": "10.9.2",
+    "typescript": "5.9.3"
+  }
+}

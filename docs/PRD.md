@@ -38,7 +38,7 @@ V1.0 使用 Go 程序模拟设备，不依赖实体传感器、ESP32 或 PLC。�
 5. 支持设备离线期间更新期望配置，并在设备重连后应用最新配置。
 6. 使用 IoT Rules、SQS 和 Go Worker 处理异步遥测与设备事件。
 7. 提供设备在线状态、历史趋势、配置任务和远程配置的 Web 界面。
-8. 使用 Terraform 和 GitHub Actions 建立可重复的云资源管理与交付流程。
+8. 使用 AWS CDK 和 GitHub Actions 建立可重复的云资源管理与交付流程。
 
 ### 1.4 成功标准
 
@@ -50,7 +50,7 @@ V1.0 达到以下结果即视为 MVP 完成：
 - 设备离线期间修改配置，重连后能获取并应用最新 Desired 状态。
 - 重复投递的消息不会造成重复入库。
 - 设备证书权限被限制在本设备身份和必要 Topic 范围内。
-- 应用能通过 Docker Compose 部署，Terraform 管理主要 AWS 资源，GitHub Actions 能完成构建和部署。
+- 应用能通过 Docker Compose 部署，AWS CDK 管理主要 AWS 资源，GitHub Actions 能完成构建和部署。
 
 ---
 
@@ -120,7 +120,7 @@ V1.0 仅初始化一个演示组织，但数据模型保留 `organization_id`，
 | 设备监控 | 设备在线状态、最新数据、历史趋势 | P0 |
 | Device Shadow | Named Shadow、Desired、Reported、Delta | P0 |
 | 远程配置 | 配置校验、配置任务、ACK、超时与取代状态 | P0 |
-| 运维交付 | Terraform、Docker Compose、CI/CD（含自动部署）、日志 | P0 |
+| 运维交付 | AWS CDK、Docker Compose、CI/CD（含自动部署）、日志 | P0 |
 
 ### 3.2 明确不包含
 
@@ -181,7 +181,7 @@ V1.0 不实现以下功能：
 
 **验收**
 - 每个模拟设备有独立证书。
-- 私钥文件权限受限，不进入 Git、Docker 镜像、Terraform State 或数据库。
+- 私钥文件权限受限，不进入 Git、Docker 镜像、IaC/CloudFormation 参数或数据库。
 - 撤销/停用证书后，该设备不能继续建立有效连接。
 - 设备策略不能访问其他设备的 Topic 或 Shadow。
 
@@ -306,7 +306,7 @@ V1.0 不实现基础告警，保留在后续版本规划中（见 ADR-0002）。
 
 **需求**
 - Docker Compose 启动 API、Worker、Web、PostgreSQL 和反向代理。
-- Terraform 管理 Lightsail 和所需 AWS 服务资源。
+- AWS CDK 管理 Lightsail 和所需 AWS 服务资源。
 - GitHub Actions 完成测试、镜像构建、推送和部署。
 - 应用日志可在主机查看，重要日志按预算接入 CloudWatch。
 
@@ -342,7 +342,7 @@ Web 端实时性采用初版轮询（例如每 5～10 秒刷新设备摘要，�
 - MQTT 使用 TLS，设备验证 AWS 服务端证书。
 - 设备模板策略按设备限制 Client ID、Topic 和 Shadow 权限。
 - 后端 AWS 权限采用最小权限。
-- 私钥不进入 Git、镜像、数据库、Terraform State 和日志。
+- 私钥不进入 Git、镜像、数据库、IaC/CloudFormation 参数和日志。
 - Web 管理接口执行用户身份与角色权限校验。
 - V1.0 Web 控制台通过公网 IP + HTTP 提供，Lightsail 防火墙仅放行管理员固定公网 IP；HTTPS 推迟到后续版本。
 - 配置修改留存于配置任务记录（请求人、时间、内容与结果）。
@@ -395,7 +395,7 @@ V1.0 目标规模：3～5 台模拟设备、60 秒一次遥测、消息体小于
 | W7 | Config Job、ACK、超时与取代状态 | 配置任务管理 | 成功/失败/超时/取代状态可追踪 |
 | W8 | Lifecycle Event、在线状态（180 秒兜底）、历史趋势 | 设备监控页面 | 在线、离线和历史查询 |
 | W9 | 单元测试、集成测试、可靠性测试（重复、乱序、越权） | 测试覆盖核心链路 | 幂等与权限边界可验证 |
-| W10 | Terraform、Lightsail、SQS/IoT Rules/模板策略/IAM 资源 | IaC 部署 | 可计划、可创建、可销毁 |
+| W10 | AWS CDK（CoreStack：SQS/IoT Rules/模板策略/IAM/日志；LightsailStack 仅 synth） | IaC 部署 | 可合成、可创建、可销毁 |
 | W11 | GitHub Actions CI/CD（含自动部署）、镜像部署、IP + HTTP 访问、日志 | CI/CD 流水线 | 自动构建、部署、健康检查 |
 | W12 | 端到端测试、文档（部署/排查/费用/销毁） | V1.0 Release | 四个核心演示场景通过 |
 
@@ -407,7 +407,7 @@ V1.0 目标规模：3～5 台模拟设备、60 秒一次遥测、消息体小于
 2. Device Shadow Desired → Delta → Reported。
 3. 遥测数据经 SQS 入库和查询。
 4. 设备离线恢复。
-5. Terraform 和 GitHub Actions。
+5. AWS CDK 和 GitHub Actions。
 6. 界面美化、复杂告警和额外分析功能（非 V1.0 范围）。
 
 ---
@@ -427,7 +427,7 @@ V1.0 目标规模：3～5 台模拟设备、60 秒一次遥测、消息体小于
 - [ ] 设备离线期间修改配置，重连后同步最新配置。
 - [ ] 设备证书无法访问其他设备 Topic/Shadow。
 - [ ] 设备离线与配置失败可以被识别并记录为状态。
-- [ ] Terraform 可管理主要 AWS 资源。
+- [ ] AWS CDK 可管理主要 AWS 资源。
 - [ ] GitHub Actions 可构建和部署应用。
 - [ ] 文档记录部署、故障排查、费用检查和资源销毁步骤。
 
