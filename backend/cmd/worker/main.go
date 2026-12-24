@@ -49,6 +49,8 @@ func main() {
 	}
 	publisher := configjobs.NewPublisher(pool, shadowClient, logger)
 	go publisher.Run(ctx)
+	watcher := configjobs.NewTimeoutWatcher(pool, cfg.ConfigAckTimeout, cfg.TimeoutScanInterval, logger)
+	go watcher.Run(ctx)
 
 	processor := ingest.NewProcessor(ingest.NewPostgresStore(pool))
 	logger.Info("worker started", "region", cfg.AWSRegion, "queue_url", consumer.QueueURL(), "max_messages", cfg.MaxMessages, "wait_seconds", cfg.WaitTimeSeconds)

@@ -90,6 +90,7 @@ type ConfigJob struct {
 	CreatedAt      time.Time       `json:"createdAt"`
 	UpdatedAt      time.Time       `json:"updatedAt"`
 	CompletedAt    *time.Time      `json:"completedAt"`
+	SentAt         *time.Time      `json:"sentAt"`
 }
 
 type ListFilter struct {

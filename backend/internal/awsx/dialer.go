@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,7 +16,7 @@ import (
 const dohURL = "https://dns.alidns.com/resolve"
 
 type cacheEntry struct {
-	ip        string
+	ips       []string
 	expiresAt time.Time
 }
 
@@ -58,38 +59,58 @@ func (d *Dialer) DialContext(ctx context.Context, network, addr string) (net.Con
 	if err != nil || !shouldResolve(host) {
 		return d.base.DialContext(ctx, network, addr)
 	}
-	ip, err := d.resolve(ctx, host)
-	if err != nil {
-		return d.base.DialContext(ctx, network, addr)
+	for cycle := 0; cycle < 4; cycle++ {
+		ips, err := d.resolve(ctx, host)
+		if err != nil {
+			break
+		}
+		shuffled := make([]string, len(ips))
+		copy(shuffled, ips)
+		rand.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+		for _, ip := range shuffled {
+			attemptCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			conn, dialErr := d.base.DialContext(attemptCtx, network, net.JoinHostPort(ip, port))
+			cancel()
+			if dialErr == nil {
+				return conn, nil
+			}
+		}
+		d.invalidate(host)
 	}
-	return d.base.DialContext(ctx, network, net.JoinHostPort(ip, port))
+	return d.base.DialContext(ctx, network, addr)
 }
 
 func (d *Dialer) Dial(network, address string) (net.Conn, error) {
 	return d.DialContext(context.Background(), network, address)
 }
 
-func (d *Dialer) resolve(ctx context.Context, host string) (string, error) {
+func (d *Dialer) invalidate(host string) {
+	d.mu.Lock()
+	delete(d.cache, host)
+	d.mu.Unlock()
+}
+
+func (d *Dialer) resolve(ctx context.Context, host string) ([]string, error) {
 	d.mu.Lock()
 	if entry, ok := d.cache[host]; ok && time.Now().Before(entry.expiresAt) {
 		d.mu.Unlock()
-		return entry.ip, nil
+		return entry.ips, nil
 	}
 	d.mu.Unlock()
 
 	reqURL := dohURL + "?name=" + url.QueryEscape(host) + "&type=A"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/dns-json")
 	resp, err := d.dohClient.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("doh status %d", resp.StatusCode)
+		return nil, fmt.Errorf("doh status %d", resp.StatusCode)
 	}
 
 	var payload struct {
@@ -99,15 +120,19 @@ func (d *Dialer) resolve(ctx context.Context, host string) (string, error) {
 		} `json:"Answer"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return "", err
+		return nil, err
 	}
+	ips := make([]string, 0, len(payload.Answer))
 	for _, ans := range payload.Answer {
 		if ans.Type == 1 && net.ParseIP(ans.Data) != nil {
-			d.mu.Lock()
-			d.cache[host] = cacheEntry{ip: ans.Data, expiresAt: time.Now().Add(2 * time.Minute)}
-			d.mu.Unlock()
-			return ans.Data, nil
+			ips = append(ips, ans.Data)
 		}
 	}
-	return "", fmt.Errorf("no A record for %s", host)
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("no A record for %s", host)
+	}
+	d.mu.Lock()
+	d.cache[host] = cacheEntry{ips: ips, expiresAt: time.Now().Add(30 * time.Second)}
+	d.mu.Unlock()
+	return ips, nil
 }

@@ -137,7 +137,7 @@ func (p *Publisher) publishConfigJob(ctx context.Context, payload outboxPayload)
 
 	var updatedID string
 	err = tx.QueryRow(ctx,
-		`UPDATE config_jobs SET status = 'SENT', shadow_version = $2, updated_at = now()
+		`UPDATE config_jobs SET status = 'SENT', shadow_version = $2, sent_at = now(), updated_at = now()
 		 WHERE id = $1 AND status = 'PENDING'
 		 RETURNING id::text`,
 		payload.JobID, doc.Version,

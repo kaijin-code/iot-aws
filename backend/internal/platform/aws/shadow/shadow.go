@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -25,6 +26,8 @@ type Document struct {
 }
 
 type Client struct {
+	cfg aws.Config
+	mu  sync.Mutex
 	api *iotdataplane.Client
 }
 
@@ -40,8 +43,17 @@ func New(ctx context.Context, region, profile string) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load aws config: %w", err)
 	}
+	return &Client{cfg: cfg}, nil
+}
 
-	iotClient := iot.NewFromConfig(cfg)
+func (c *Client) dataClient(ctx context.Context) (*iotdataplane.Client, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.api != nil {
+		return c.api, nil
+	}
+
+	iotClient := iot.NewFromConfig(c.cfg)
 	endpoint, err := iotClient.DescribeEndpoint(ctx, &iot.DescribeEndpointInput{
 		EndpointType: aws.String("iot:Data-ATS"),
 	})
@@ -49,15 +61,18 @@ func New(ctx context.Context, region, profile string) (*Client, error) {
 		return nil, fmt.Errorf("describe data endpoint: %w", err)
 	}
 	baseEndpoint := "https://" + aws.ToString(endpoint.EndpointAddress)
-
-	api := iotdataplane.NewFromConfig(cfg, func(o *iotdataplane.Options) {
+	c.api = iotdataplane.NewFromConfig(c.cfg, func(o *iotdataplane.Options) {
 		o.BaseEndpoint = aws.String(baseEndpoint)
 	})
-	return &Client{api: api}, nil
+	return c.api, nil
 }
 
 func (c *Client) GetThingShadow(ctx context.Context, thingName, shadowName string) (*Document, error) {
-	out, err := c.api.GetThingShadow(ctx, &iotdataplane.GetThingShadowInput{
+	api, err := c.dataClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out, err := api.GetThingShadow(ctx, &iotdataplane.GetThingShadowInput{
 		ThingName:  aws.String(thingName),
 		ShadowName: aws.String(shadowName),
 	})
@@ -71,7 +86,11 @@ func (c *Client) GetThingShadow(ctx context.Context, thingName, shadowName strin
 }
 
 func (c *Client) UpdateThingShadow(ctx context.Context, thingName, shadowName string, payload []byte) (*Document, error) {
-	out, err := c.api.UpdateThingShadow(ctx, &iotdataplane.UpdateThingShadowInput{
+	api, err := c.dataClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out, err := api.UpdateThingShadow(ctx, &iotdataplane.UpdateThingShadowInput{
 		ThingName:  aws.String(thingName),
 		ShadowName: aws.String(shadowName),
 		Payload:    payload,

@@ -152,7 +152,29 @@ cd ../simulator && go run ./cmd/simulator -thing-name ef-sim-temp-001 -secrets-d
 
 同步流程：API 在同一事务写 `config_jobs` + `outbox_events`；Worker 轮询 outbox → `GetThingShadow` 取当前版本 → `UpdateThingShadow` 写入 `state.desired.config`（版本冲突有限重试）→ 任务 `PENDING → SENT` 并保存 Shadow 快照；模拟器连接后先订阅 5 个 Shadow 响应 Topic 再发布 `get`，收到 `update/delta` 或 `get/accepted` 后校验 revision 与参数范围 → 模拟应用 → 发布 `reported`（config/runtime/configApply）→ 发布 `config/ack`；Worker 消费 `config/ack`（`messageType=config-ack`），按设备 + revision（+ shadowVersion）匹配未完成任务后置为 `APPLIED`/`FAILED`。超时与离线等待等 W7 补齐。
 
-### 7. Frontend
+### 7. 配置任务超时与管理（W7）
+
+Worker 内置配置任务超时巡检（`config_jobs.sent_at` 记录下发时间）：
+
+- 仅当设备在线（`connection_status = ONLINE`）且任务 `SENT` 超过 `CONFIG_ACK_TIMEOUT` 未收到匹配 ACK → 标记 `TIMED_OUT`（errorCode `ACK_TIMEOUT`）；
+- 设备离线/未知时提交的任务保持 `SENT`，不因时间超时，设备重连应用后 `APPLIED`；
+- 同一设备再次提交配置时，未完成任务 → `CANCELLED`；
+- 过期/不匹配 ACK 记 `ignored`，不改变任务状态。
+
+Worker 新增环境变量：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `CONFIG_ACK_TIMEOUT` | `120s` | 在线 SENT 后等待 ACK 的超时 |
+| `CONFIG_TIMEOUT_SCAN_INTERVAL` | `5s` | 超时巡检周期 |
+
+前端新增/更新（登录后访问）：
+
+- `/devices/[id]/config`：远程配置页（当前 Shadow 状态、Desired 表单提交、最新任务状态轮询；admin/operator 可提交，viewer 只读）
+- `/config-jobs`：配置任务列表（状态筛选、分页）
+- 设备详情页新增 Shadow 状态与「远程配置」入口；顶栏新增「设备列表 / 配置任务」导航
+
+### 8. Frontend
 
 ```bash
 cd frontend
@@ -163,7 +185,7 @@ API_INTERNAL_URL=http://127.0.0.1:8080 npm run dev   # http://localhost:3000
 - `/api/*` 与 `/health` 由 Next.js rewrites 代理到 `API_INTERNAL_URL`（默认 `http://127.0.0.1:8080`）。
 - 页面：`/login`（登录）、`/devices`（设备列表：筛选/分页/登记/编辑/停用）、`/devices/[id]`（设备详情）。
 
-### 8. 测试与 CI
+### 9. 测试与 CI
 
 ```bash
 cd backend && go vet ./... && go test ./... && go build ./...

@@ -95,8 +95,17 @@ func (r *Runner) Run(ctx context.Context) error {
 
 		dialEndpoint := r.cfg.Endpoint
 		host, port := splitEndpoint(r.cfg.Endpoint)
-		if ip, resolveErr := dialer.Resolve(ctx, host); resolveErr == nil {
+		if ip, resolveErr := dialer.Resolve(ctx, host, port); resolveErr == nil {
 			dialEndpoint = net.JoinHostPort(ip, port)
+		} else if ctx.Err() == nil {
+			delay := backoff.Next()
+			r.logger.Warn("resolve endpoint failed", "thing_name", r.cfg.ThingName, "error", resolveErr, "retry_in_ms", delay.Milliseconds())
+			if !sleepCtx(ctx, delay) {
+				return nil
+			}
+			continue
+		} else {
+			return nil
 		}
 
 		msgCh := make(chan rxMessage, 32)

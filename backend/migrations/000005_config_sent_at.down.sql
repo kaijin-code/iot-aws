@@ -1,0 +1,1 @@
+ALTER TABLE config_jobs DROP COLUMN IF EXISTS sent_at;

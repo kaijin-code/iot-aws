@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { Alert, Button, Card, Descriptions, Space, Spin, Tag, Typography } from "antd";
-import { ApiError, Device, deviceApi } from "@/services/api";
+import { ApiError, Device, ShadowDocument, deviceApi } from "@/services/api";
 
 function formatTime(value: string) {
   return new Date(value).toLocaleString("zh-CN", { hour12: false });
@@ -19,6 +19,7 @@ const connectionLabels: Record<string, string> = {
 export default function DeviceDetailPage() {
   const params = useParams<{ id: string }>();
   const [device, setDevice] = useState<Device | null>(null);
+  const [shadow, setShadow] = useState<ShadowDocument | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -29,7 +30,16 @@ export default function DeviceDetailPage() {
     deviceApi
       .get(params.id)
       .then((res) => {
-        if (!cancelled) setDevice(res.device);
+        if (cancelled) return;
+        setDevice(res.device);
+        deviceApi
+          .getShadow(params.id)
+          .then((sh) => {
+            if (!cancelled) setShadow(sh.shadow);
+          })
+          .catch(() => {
+            if (!cancelled) setShadow(null);
+          });
       })
       .catch((err) => {
         if (cancelled) return;
@@ -72,9 +82,14 @@ export default function DeviceDetailPage() {
           </Space>
         }
         extra={
-          <Link href="/devices">
-            <Button>返回列表</Button>
-          </Link>
+          <Space>
+            <Link href={`/devices/${device.id}/config`}>
+              <Button type="primary">远程配置</Button>
+            </Link>
+            <Link href="/devices">
+              <Button>返回列表</Button>
+            </Link>
+          </Space>
         }
       >
         <Descriptions
@@ -108,9 +123,44 @@ export default function DeviceDetailPage() {
         />
       </Card>
 
+      <Card title="Shadow 状态">
+        {shadow ? (
+          <Descriptions
+            column={{ xs: 1, sm: 2 }}
+            size="small"
+            items={[
+              { key: "version", label: "Shadow 版本", children: shadow.version },
+              {
+                key: "desired",
+                label: "Desired revision",
+                children: shadow.state.desired?.config?.revision ?? "-",
+              },
+              {
+                key: "reported",
+                label: "Reported revision",
+                children: shadow.state.reported?.config?.revision ?? "-",
+              },
+              {
+                key: "apply",
+                label: "应用结果",
+                children: shadow.state.reported?.configApply
+                  ? `${shadow.state.reported.configApply.status ?? "-"}（appliedRevision=${
+                      shadow.state.reported.configApply.appliedRevision ?? "-"
+                    }）`
+                  : "-",
+              },
+            ]}
+          />
+        ) : (
+          <Typography.Paragraph type="secondary">
+            暂无 Shadow 配置（尚未下发过远程配置）。
+          </Typography.Paragraph>
+        )}
+      </Card>
+
       <Card title="监控数据">
         <Typography.Paragraph type="secondary">
-          实时指标、历史趋势与 Shadow 配置状态将在后续里程碑接入（遥测 W5、Shadow W6、在线状态 W8）。
+          实时指标与历史趋势将在 W8 接入（遥测数据已入库）。
         </Typography.Paragraph>
       </Card>
     </Space>

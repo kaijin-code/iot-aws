@@ -57,12 +57,14 @@ func Load() (Config, error) {
 }
 
 type WorkerConfig struct {
-	DatabaseURL     string
-	AWSRegion       string
-	QueueURL        string
-	QueueName       string
-	MaxMessages     int32
-	WaitTimeSeconds int32
+	DatabaseURL         string
+	AWSRegion           string
+	QueueURL            string
+	QueueName           string
+	MaxMessages         int32
+	WaitTimeSeconds     int32
+	ConfigAckTimeout    time.Duration
+	TimeoutScanInterval time.Duration
 }
 
 func LoadWorker() (WorkerConfig, error) {
@@ -98,12 +100,32 @@ func LoadWorker() (WorkerConfig, error) {
 		waitSeconds = int32(v)
 	}
 
+	ackTimeout := 120 * time.Second
+	if raw := os.Getenv("CONFIG_ACK_TIMEOUT"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			return WorkerConfig{}, errors.New("CONFIG_ACK_TIMEOUT must be a positive duration")
+		}
+		ackTimeout = d
+	}
+
+	scanInterval := 5 * time.Second
+	if raw := os.Getenv("CONFIG_TIMEOUT_SCAN_INTERVAL"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			return WorkerConfig{}, errors.New("CONFIG_TIMEOUT_SCAN_INTERVAL must be a positive duration")
+		}
+		scanInterval = d
+	}
+
 	return WorkerConfig{
-		DatabaseURL:     databaseURL,
-		AWSRegion:       region,
-		QueueURL:        os.Getenv("SQS_QUEUE_URL"),
-		QueueName:       queueName,
-		MaxMessages:     maxMessages,
-		WaitTimeSeconds: waitSeconds,
+		DatabaseURL:         databaseURL,
+		AWSRegion:           region,
+		QueueURL:            os.Getenv("SQS_QUEUE_URL"),
+		QueueName:           queueName,
+		MaxMessages:         maxMessages,
+		WaitTimeSeconds:     waitSeconds,
+		ConfigAckTimeout:    ackTimeout,
+		TimeoutScanInterval: scanInterval,
 	}, nil
 }

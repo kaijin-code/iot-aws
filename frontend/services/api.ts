@@ -56,6 +56,78 @@ export type UpdateDeviceInput = {
   firmwareVersion?: string;
 };
 
+export type ConfigJobStatus =
+  | "PENDING"
+  | "SUBMITTING"
+  | "SENT"
+  | "APPLIED"
+  | "FAILED"
+  | "TIMED_OUT"
+  | "CANCELLED";
+
+export type DesiredConfig = {
+  schemaVersion: number;
+  revision: number;
+  samplingIntervalSec: number;
+  temperatureHighC: number;
+  vibrationHighMmS: number;
+  operatingMode: string;
+};
+
+export type ConfigJob = {
+  id: string;
+  organizationId: string;
+  deviceId: string;
+  revision: number;
+  desiredConfig: DesiredConfig;
+  status: ConfigJobStatus;
+  shadowVersion: number | null;
+  requestedBy: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+  sentAt: string | null;
+};
+
+export type ConfigJobListParams = {
+  page?: number;
+  pageSize?: number;
+  deviceId?: string;
+  status?: string;
+};
+
+export type ConfigJobListResult = {
+  items: ConfigJob[];
+  page: number;
+  pageSize: number;
+  total: number;
+};
+
+export type CreateConfigJobInput = {
+  samplingIntervalSec: number;
+  temperatureHighC: number;
+  vibrationHighMmS: number;
+  operatingMode: string;
+};
+
+export type ShadowDocument = {
+  version: number;
+  state: {
+    desired?: { config?: DesiredConfig };
+    reported?: {
+      config?: DesiredConfig;
+      runtime?: { status?: string; firmwareVersion?: string; uptimeSec?: number };
+      configApply?: {
+        status?: string;
+        appliedRevision?: number;
+        appliedAt?: string;
+      };
+    };
+  };
+};
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -145,4 +217,24 @@ export const deviceApi = {
     }),
   disable: (id: string) =>
     request<{ device: Device }>(`/devices/${id}/disable`, { method: "POST" }),
+  getShadow: (id: string) =>
+    request<{ shadow: ShadowDocument }>(`/devices/${id}/shadow`),
+};
+
+export const configJobApi = {
+  create: (deviceId: string, input: CreateConfigJobInput) =>
+    request<{ configJob: ConfigJob }>(`/devices/${deviceId}/config-jobs`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  get: (id: string) => request<{ configJob: ConfigJob }>(`/config-jobs/${id}`),
+  list: (params: ConfigJobListParams = {}) =>
+    request<ConfigJobListResult>(
+      `/config-jobs${toQuery({
+        page: params.page,
+        pageSize: params.pageSize,
+        deviceId: params.deviceId,
+        status: params.status,
+      })}`,
+    ),
 };

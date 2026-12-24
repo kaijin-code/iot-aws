@@ -129,7 +129,7 @@ func (r *PostgresRepository) CreateJob(ctx context.Context, orgID, deviceID, req
 	return r.GetJob(ctx, orgID, jobID)
 }
 
-const jobColumns = `id::text, organization_id::text, device_id::text, revision, desired_config, status, shadow_version, requested_by::text, error_code, error_message, created_at, updated_at, completed_at`
+const jobColumns = `id::text, organization_id::text, device_id::text, revision, desired_config, status, shadow_version, requested_by::text, error_code, error_message, created_at, updated_at, completed_at, sent_at`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -140,12 +140,12 @@ func scanJob(scanner rowScanner) (*ConfigJob, error) {
 	var desiredRaw []byte
 	var shadowVersion pgtype.Int8
 	var requestedBy, errorCode, errorMessage pgtype.Text
-	var completedAt pgtype.Timestamptz
+	var completedAt, sentAt pgtype.Timestamptz
 
 	err := scanner.Scan(
 		&job.ID, &job.OrganizationID, &job.DeviceID, &job.Revision, &desiredRaw, &job.Status,
 		&shadowVersion, &requestedBy, &errorCode, &errorMessage,
-		&job.CreatedAt, &job.UpdatedAt, &completedAt,
+		&job.CreatedAt, &job.UpdatedAt, &completedAt, &sentAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrJobNotFound
@@ -174,6 +174,10 @@ func scanJob(scanner rowScanner) (*ConfigJob, error) {
 	if completedAt.Valid {
 		v := completedAt.Time
 		job.CompletedAt = &v
+	}
+	if sentAt.Valid {
+		v := sentAt.Time
+		job.SentAt = &v
 	}
 	return &job, nil
 }
