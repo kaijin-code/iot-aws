@@ -192,7 +192,37 @@ Worker 新增环境变量：
 | `HEARTBEAT_TIMEOUT` | `180s` | 心跳超时判定离线 |
 | `CONNECTION_SCAN_INTERVAL` | `10s` | 在线状态巡检周期 |
 
-### 9. Frontend
+### 9. 测试体系与可靠性验证（W9）
+
+单元测试（无外部依赖）：
+
+```bash
+cd backend && go test ./...            # integration 包未设置 TEST_DATABASE_URL 时自动跳过
+cd simulator && go test ./...
+cd frontend && npm run typecheck && npm run build
+```
+
+集成测试（真实 PostgreSQL，测试前会重置目标库的 public schema 并跑全部迁移）：
+
+```bash
+# 先在本地或 CI 准备一个专用测试库，例如：CREATE DATABASE edgefleet_test;
+cd backend
+TEST_DATABASE_URL="postgres://postgres:<password>@127.0.0.1:5432/edgefleet_test?sslmode=disable" \
+  go test ./internal/integration/ -v
+```
+
+覆盖范围：
+
+- 幂等：遥测重复 `eventId`、同 `bootId+sequence` 冲突、事件重复 `eventId` 均不重复入库；
+- 配置任务：同事务取代（旧任务 `CANCELLED`、revision 递增、outbox 落库）；停用设备/不存在设备报错；Outbox 跳过被取代任务并写 Shadow 版本与快照；超时巡检（在线 `SENT` 超时→`TIMED_OUT`，离线/未到期不超时）；
+- ACK 匹配：`revision` / `shadowVersion` / `configJobId` 任一不匹配或重复 ACK 均 `ignored`；`FAILED` 错误字段留存；
+- 乱序：旧 Lifecycle 事件不覆盖新连接状态；心跳兜底超时/恢复（含“断连事件晚于心跳”不被覆盖）；
+- 越权与 RBAC：viewer 创建配置任务 403、operator/admin 允许、读接口对只读角色开放；设备策略跨设备发布在 W4 真机实测被拒；
+- Outbox 版本冲突有限重试、首次创建 Shadow（不带 version）的单元测试；simulator 的配置合并/校验、遥测生成、重连退避等单测。
+
+CI：`.github/workflows/ci.yml` 的 backend job 启动 PostgreSQL 15 service 并设置 `TEST_DATABASE_URL`，自动执行单元 + 集成测试；simulator 与 frontend job 照常运行。
+
+### 10. Frontend
 
 ```bash
 cd frontend
@@ -203,7 +233,7 @@ API_INTERNAL_URL=http://127.0.0.1:8080 npm run dev   # http://localhost:3000
 - `/api/*` 与 `/health` 由 Next.js rewrites 代理到 `API_INTERNAL_URL`（默认 `http://127.0.0.1:8080`）。
 - 页面：`/login`（登录）、`/devices`（设备列表：筛选/分页/登记/编辑/停用）、`/devices/[id]`（设备详情）。
 
-### 10. 测试与 CI
+### 11. 测试与 CI 命令
 
 ```bash
 cd backend && go vet ./... && go test ./... && go build ./...
