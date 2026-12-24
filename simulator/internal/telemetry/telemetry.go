@@ -49,6 +49,10 @@ func newGeneratorWith(now func() time.Time) (*Generator, error) {
 
 func (g *Generator) BootID() string { return g.bootID }
 
+func NewEventID() (string, error) {
+	return newUUID()
+}
+
 func (g *Generator) Next() (Payload, error) {
 	eventID, err := newUUID()
 	if err != nil {

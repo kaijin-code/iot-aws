@@ -18,6 +18,7 @@ type Options struct {
 	ClientID  string
 	TLSConfig *tls.Config
 	KeepAlive time.Duration
+	OnMessage func(topic string, payload []byte)
 }
 
 type Client struct {
@@ -77,6 +78,12 @@ func New(opts Options) *Client {
 			default:
 			}
 		})
+	if opts.OnMessage != nil {
+		pahoOpts.SetDefaultPublishHandler(func(_ paho.Client, msg paho.Message) {
+			payload := append([]byte(nil), msg.Payload()...)
+			opts.OnMessage(msg.Topic(), payload)
+		})
+	}
 	c.inner = paho.NewClient(pahoOpts)
 	return c
 }
@@ -105,6 +112,20 @@ func (c *Client) Publish(ctx context.Context, topic string, payload []byte) erro
 	}
 	if !token.WaitTimeout(timeout) {
 		return errors.New("publish timeout")
+	}
+	return token.Error()
+}
+
+func (c *Client) Subscribe(ctx context.Context, topicFilter string, qos byte) error {
+	token := c.inner.Subscribe(topicFilter, qos, nil)
+	timeout := 10 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		if d := time.Until(deadline); d < timeout {
+			timeout = d
+		}
+	}
+	if !token.WaitTimeout(timeout) {
+		return errors.New("subscribe timeout")
 	}
 	return token.Error()
 }

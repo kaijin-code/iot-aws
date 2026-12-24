@@ -28,6 +28,7 @@ const (
 	ruleRoleName      = "edgefleet-iot-rule-role"
 	telemetryRuleName = "edgefleet_telemetry_to_sqs"
 	eventsRuleName    = "edgefleet_events_to_sqs"
+	configAckRuleName = "edgefleet_config_ack_to_sqs"
 	maxReceiveCount   = 5
 )
 
@@ -83,11 +84,18 @@ func main() {
 		fatal(fmt.Errorf("events rule: %w", err))
 	}
 
+	configAckSQL := "SELECT *, topic(3) AS thingName, 'config-ack' AS messageType FROM 'edgefleet/v1/+/config/ack'"
+	configAckStatus, err := ensureRule(ctx, iotClient, configAckRuleName, configAckSQL, queueURL, roleARN)
+	if err != nil {
+		fatal(fmt.Errorf("config ack rule: %w", err))
+	}
+
 	fmt.Printf("dlq:   %s (%s)\n", dlqName, dlqARN)
 	fmt.Printf("queue: %s URL=%s ARN=%s\n", queueName, queueURL, queueARN)
 	fmt.Printf("role:  %s ARN=%s\n", ruleRoleName, roleARN)
 	fmt.Printf("rule:  %s: %s\n", telemetryRuleName, telemetryStatus)
 	fmt.Printf("rule:  %s: %s\n", eventsRuleName, eventsStatus)
+	fmt.Printf("rule:  %s: %s\n", configAckRuleName, configAckStatus)
 	fmt.Printf("dlq url: %s\n", dlqURL)
 }
 

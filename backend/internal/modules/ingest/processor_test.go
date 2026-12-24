@@ -16,6 +16,21 @@ type fakeStore struct {
 	eventDup     bool
 	insertErr    error
 	eventInsErr  error
+	ackOutcome   Outcome
+	ackReason    string
+	ackErr       error
+	lastAck      *ConfigAck
+}
+
+func (f *fakeStore) HandleConfigAck(_ context.Context, _ *Device, ack ConfigAck) (Outcome, string, error) {
+	f.lastAck = &ack
+	if f.ackErr != nil {
+		return "", "", f.ackErr
+	}
+	if f.ackOutcome != "" {
+		return f.ackOutcome, f.ackReason, nil
+	}
+	return OutcomeApplied, "", nil
 }
 
 func (f *fakeStore) FindDeviceByThingName(_ context.Context, thingName string) (*Device, error) {
@@ -168,5 +183,59 @@ func TestProcessStoreErrorsAreTransient(t *testing.T) {
 	_, err = NewProcessor(store).Process(context.Background(), validTelemetryBody)
 	if err == nil {
 		t.Fatal("device lookup error should be returned so message is retried")
+	}
+}
+
+const validAckBody = `{"schemaVersion":1,"eventId":"44444444-4444-4444-8444-444444444444","revision":2,"shadowVersion":5,"status":"APPLIED","appliedAt":"2026-12-24T02:00:00Z","thingName":"ef-sim-temp-001","messageType":"config-ack"}`
+
+func TestProcessConfigAckApplied(t *testing.T) {
+	store := newFakeStore()
+	res, err := NewProcessor(store).Process(context.Background(), validAckBody)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Outcome != OutcomeApplied {
+		t.Fatalf("outcome = %q, want applied", res.Outcome)
+	}
+	if store.lastAck == nil {
+		t.Fatal("ack handler not called")
+	}
+	ack := store.lastAck
+	if ack.Revision != 2 || ack.ShadowVersion != 5 || ack.Status != "APPLIED" {
+		t.Errorf("unexpected ack: %+v", ack)
+	}
+}
+
+func TestProcessConfigAckIgnored(t *testing.T) {
+	store := newFakeStore()
+	store.ackOutcome = OutcomeIgnored
+	store.ackReason = "revision mismatch"
+	res, err := NewProcessor(store).Process(context.Background(), validAckBody)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Outcome != OutcomeIgnored || res.Reason != "revision mismatch" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+}
+
+func TestProcessConfigAckInvalid(t *testing.T) {
+	cases := map[string]string{
+		"failed without error": `{"schemaVersion":1,"eventId":"44444444-4444-4444-8444-444444444444","revision":2,"shadowVersion":5,"status":"FAILED","thingName":"ef-sim-temp-001","messageType":"config-ack"}`,
+		"bad status":           `{"schemaVersion":1,"eventId":"44444444-4444-4444-8444-444444444444","revision":2,"shadowVersion":5,"status":"DONE","thingName":"ef-sim-temp-001","messageType":"config-ack"}`,
+		"zero revision":        `{"schemaVersion":1,"eventId":"44444444-4444-4444-8444-444444444444","revision":0,"shadowVersion":5,"status":"APPLIED","thingName":"ef-sim-temp-001","messageType":"config-ack"}`,
+		"bad json":             `{"broken":`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			store := newFakeStore()
+			res, err := NewProcessor(store).Process(context.Background(), body)
+			if err != nil || res.Outcome != OutcomeInvalid {
+				t.Fatalf("res=%+v err=%v", res, err)
+			}
+			if store.lastAck != nil {
+				t.Error("ack handler should not be called for invalid ack")
+			}
+		})
 	}
 }

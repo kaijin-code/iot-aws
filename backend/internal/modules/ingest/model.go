@@ -38,8 +38,19 @@ type EventRecord struct {
 	RawPayload     []byte
 }
 
+type ConfigAck struct {
+	EventID       string
+	ConfigJobID   string
+	Revision      int64
+	ShadowVersion int64
+	Status        string
+	ErrorCode     string
+	ErrorMessage  string
+}
+
 type Store interface {
 	FindDeviceByThingName(ctx context.Context, thingName string) (*Device, error)
 	InsertTelemetry(ctx context.Context, rec TelemetryRecord) (inserted bool, err error)
 	InsertEvent(ctx context.Context, rec EventRecord) (inserted bool, err error)
+	HandleConfigAck(ctx context.Context, device *Device, ack ConfigAck) (outcome Outcome, reason string, err error)
 }

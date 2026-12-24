@@ -13,7 +13,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/kaijin-code/iot-aws/backend/internal/config"
 	"github.com/kaijin-code/iot-aws/backend/internal/modules/auth"
+	"github.com/kaijin-code/iot-aws/backend/internal/modules/configjobs"
 	"github.com/kaijin-code/iot-aws/backend/internal/modules/devices"
+	shadowclient "github.com/kaijin-code/iot-aws/backend/internal/platform/aws/shadow"
 	"github.com/kaijin-code/iot-aws/backend/internal/platform/database"
 )
 
@@ -66,6 +68,16 @@ func main() {
 	deviceSvc := devices.NewService(deviceRepo)
 	deviceHandler := devices.NewHandler(deviceSvc)
 	deviceHandler.Register(api, mw.RequireAuth(), auth.RequireRoles("admin"))
+
+	shadowClient, err := shadowclient.New(ctx, cfg.AWSRegion, "")
+	if err != nil {
+		logger.Error("init shadow client failed", "error", err)
+		os.Exit(1)
+	}
+	configJobRepo := configjobs.NewPostgresRepository(pool)
+	configJobSvc := configjobs.NewService(configJobRepo, shadowClient)
+	configJobHandler := configjobs.NewHandler(configJobSvc)
+	configJobHandler.Register(api, mw.RequireAuth(), auth.RequireRoles("admin", "operator"))
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,

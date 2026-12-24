@@ -18,6 +18,8 @@ const (
 	OutcomeInserted  Outcome = "inserted"
 	OutcomeDuplicate Outcome = "duplicate"
 	OutcomeInvalid   Outcome = "invalid"
+	OutcomeApplied   Outcome = "applied"
+	OutcomeIgnored   Outcome = "ignored"
 )
 
 type ProcessResult struct {
@@ -62,6 +64,8 @@ func (p *Processor) Process(ctx context.Context, body string) (ProcessResult, er
 		return p.processTelemetry(ctx, env, body)
 	case "event":
 		return p.processEvent(ctx, env, body)
+	case "config-ack":
+		return p.processConfigAck(ctx, env, body)
 	default:
 		return ProcessResult{
 			Outcome:     OutcomeInvalid,
@@ -242,5 +246,88 @@ func (p *Processor) processEvent(ctx context.Context, env envelope, body string)
 	} else {
 		res.Outcome = OutcomeDuplicate
 	}
+	return res, nil
+}
+
+type configAckPayload struct {
+	SchemaVersion int    `json:"schemaVersion"`
+	EventID       string `json:"eventId"`
+	ConfigJobID   string `json:"configJobId"`
+	Revision      int64  `json:"revision"`
+	ShadowVersion int64  `json:"shadowVersion"`
+	Status        string `json:"status"`
+	AppliedAt     string `json:"appliedAt"`
+	ErrorCode     string `json:"errorCode"`
+	ErrorMessage  string `json:"errorMessage"`
+}
+
+func validateConfigAck(p *configAckPayload) string {
+	if p.SchemaVersion != 1 {
+		return "unsupported schemaVersion"
+	}
+	if !uuidPattern.MatchString(p.EventID) {
+		return "invalid eventId"
+	}
+	if p.ConfigJobID != "" && !uuidPattern.MatchString(p.ConfigJobID) {
+		return "invalid configJobId"
+	}
+	if p.Revision <= 0 {
+		return "revision must be positive"
+	}
+	if p.ShadowVersion < 0 {
+		return "invalid shadowVersion"
+	}
+	switch p.Status {
+	case "APPLIED":
+	case "FAILED":
+		if strings.TrimSpace(p.ErrorCode) == "" || strings.TrimSpace(p.ErrorMessage) == "" {
+			return "failed ACK requires errorCode and errorMessage"
+		}
+	default:
+		return "status must be APPLIED or FAILED"
+	}
+	return ""
+}
+
+func (p *Processor) processConfigAck(ctx context.Context, env envelope, body string) (ProcessResult, error) {
+	res := ProcessResult{MessageType: env.MessageType, ThingName: env.ThingName}
+
+	var payload configAckPayload
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		res.Outcome = OutcomeInvalid
+		res.Reason = "invalid config ack json"
+		return res, nil
+	}
+	res.EventID = payload.EventID
+	if reason := validateConfigAck(&payload); reason != "" {
+		res.Outcome = OutcomeInvalid
+		res.Reason = reason
+		return res, nil
+	}
+
+	device, err := p.store.FindDeviceByThingName(ctx, env.ThingName)
+	if err != nil {
+		if errors.Is(err, ErrDeviceNotFound) {
+			res.Outcome = OutcomeInvalid
+			res.Reason = "unknown thingName"
+			return res, nil
+		}
+		return res, err
+	}
+
+	outcome, reason, err := p.store.HandleConfigAck(ctx, device, ConfigAck{
+		EventID:       payload.EventID,
+		ConfigJobID:   payload.ConfigJobID,
+		Revision:      payload.Revision,
+		ShadowVersion: payload.ShadowVersion,
+		Status:        payload.Status,
+		ErrorCode:     strings.TrimSpace(payload.ErrorCode),
+		ErrorMessage:  strings.TrimSpace(payload.ErrorMessage),
+	})
+	if err != nil {
+		return res, err
+	}
+	res.Outcome = outcome
+	res.Reason = reason
 	return res, nil
 }

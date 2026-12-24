@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/kaijin-code/iot-aws/backend/internal/config"
+	"github.com/kaijin-code/iot-aws/backend/internal/modules/configjobs"
 	"github.com/kaijin-code/iot-aws/backend/internal/modules/ingest"
+	shadowclient "github.com/kaijin-code/iot-aws/backend/internal/platform/aws/shadow"
 	"github.com/kaijin-code/iot-aws/backend/internal/platform/aws/sqs"
 	"github.com/kaijin-code/iot-aws/backend/internal/platform/database"
 )
@@ -39,6 +41,14 @@ func main() {
 		logger.Error("init sqs consumer failed", "error", err)
 		os.Exit(1)
 	}
+
+	shadowClient, err := shadowclient.New(ctx, cfg.AWSRegion, "")
+	if err != nil {
+		logger.Error("init shadow client failed", "error", err)
+		os.Exit(1)
+	}
+	publisher := configjobs.NewPublisher(pool, shadowClient, logger)
+	go publisher.Run(ctx)
 
 	processor := ingest.NewProcessor(ingest.NewPostgresStore(pool))
 	logger.Info("worker started", "region", cfg.AWSRegion, "queue_url", consumer.QueueURL(), "max_messages", cfg.MaxMessages, "wait_seconds", cfg.WaitTimeSeconds)

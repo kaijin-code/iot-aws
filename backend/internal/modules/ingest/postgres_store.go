@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -45,6 +46,56 @@ ON CONFLICT DO NOTHING`,
 		return false, err
 	}
 	return tag.RowsAffected() > 0, nil
+}
+
+func (s *PostgresStore) HandleConfigAck(ctx context.Context, device *Device, ack ConfigAck) (Outcome, string, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	defer tx.Rollback(ctx)
+
+	var jobID, jobStatus string
+	var jobRevision int64
+	var shadowVersion pgtype.Int8
+	err = tx.QueryRow(ctx,
+		`SELECT id::text, revision, status, shadow_version
+		 FROM config_jobs
+		 WHERE device_id = $1 AND status IN ('PENDING', 'SUBMITTING', 'SENT')
+		 ORDER BY created_at DESC
+		 LIMIT 1
+		 FOR UPDATE`,
+		device.ID,
+	).Scan(&jobID, &jobRevision, &jobStatus, &shadowVersion)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return OutcomeIgnored, "no unfinished config job", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if ack.ConfigJobID != "" && ack.ConfigJobID != jobID {
+		return OutcomeIgnored, "configJobId mismatch", nil
+	}
+	if ack.Revision != jobRevision {
+		return OutcomeIgnored, "revision mismatch", nil
+	}
+	if shadowVersion.Valid && ack.ShadowVersion > 0 && shadowVersion.Int64 != ack.ShadowVersion {
+		return OutcomeIgnored, "shadowVersion mismatch", nil
+	}
+
+	if _, err := tx.Exec(ctx,
+		`UPDATE config_jobs
+		 SET status = $1, error_code = NULLIF($2, ''), error_message = NULLIF($3, ''),
+		     completed_at = now(), updated_at = now()
+		 WHERE id = $4`,
+		ack.Status, ack.ErrorCode, ack.ErrorMessage, jobID,
+	); err != nil {
+		return "", "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", "", err
+	}
+	return OutcomeApplied, "", nil
 }
 
 func (s *PostgresStore) InsertEvent(ctx context.Context, rec EventRecord) (bool, error) {

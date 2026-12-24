@@ -13,6 +13,7 @@ type Config struct {
 	SessionTTL   time.Duration
 	CookieName   string
 	CookieSecure bool
+	AWSRegion    string
 }
 
 func Load() (Config, error) {
@@ -40,12 +41,18 @@ func Load() (Config, error) {
 		cookieName = "edgefleet_session"
 	}
 
+	region := os.Getenv("AWS_REGION")
+	if region == "" {
+		region = "ap-northeast-1"
+	}
+
 	return Config{
 		Addr:         ":" + port,
 		DatabaseURL:  databaseURL,
 		SessionTTL:   ttl,
 		CookieName:   cookieName,
 		CookieSecure: os.Getenv("COOKIE_SECURE") == "true",
+		AWSRegion:    region,
 	}, nil
 }
 

@@ -368,7 +368,7 @@ edgefleet/v1/{thingName}/{messageType}
 }
 ```
 
-失败 ACK 必须提供 `errorCode` 和 `errorMessage`，但不得包含密钥或敏感信息。
+失败 ACK 必须提供 `errorCode` 和 `errorMessage`，但不得包含密钥或敏感信息。设备未持有配置任务 ID 时可省略 `configJobId`，Worker 以 `thingName` + `revision`（以及已记录的 `shadowVersion`）匹配当前未完成的配置任务。
 
 ### 6.6 Device Shadow Topics
 

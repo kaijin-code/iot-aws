@@ -130,7 +130,29 @@ Worker 环境变量：
 
 处理规则：`messageType` 为 `telemetry` / `event`，均由 Rule SQL 注入；非法 JSON、字段校验失败或未知 thingName 会记录结构化日志后删除消息（不入库）；重复 `eventId` 视为幂等成功并删除；数据库临时错误不删除消息，由 SQS 重试，超过 5 次进入 DLQ。遥测表以 `(device_id, event_id)` 与 `(device_id, boot_id, sequence)` 唯一约束兜底。
 
-### 6. Frontend
+### 6. 远程配置与 Device Shadow（W6）
+
+```bash
+cd backend
+go run ./cmd/migrate up      # 新增 config_jobs、outbox_events、device_shadow_snapshots
+go run ./cmd/infra ingest    # 追加 config/ack IoT Rule
+go run ./cmd/api             # 终端 A
+go run ./cmd/worker          # 终端 B（SQS 消费 + Outbox 发布）
+cd ../simulator && go run ./cmd/simulator -thing-name ef-sim-temp-001 -secrets-dir ../.local-secrets -interval 60s
+```
+
+新增 API：
+
+| Method | Path | 说明 |
+|---|---|---|
+| POST | `/api/v1/devices/{id}/config-jobs` | 创建配置任务（admin/operator）；校验参数范围；设备停用返回 409；同一设备再次提交会把未完成任务置为 `CANCELLED`（被取代） |
+| GET | `/api/v1/config-jobs` | 配置任务列表（分页，`deviceId`/`status` 过滤） |
+| GET | `/api/v1/config-jobs/{id}` | 配置任务详情 |
+| GET | `/api/v1/devices/{id}/shadow` | 查询 Named Shadow `config`（version + state） |
+
+同步流程：API 在同一事务写 `config_jobs` + `outbox_events`；Worker 轮询 outbox → `GetThingShadow` 取当前版本 → `UpdateThingShadow` 写入 `state.desired.config`（版本冲突有限重试）→ 任务 `PENDING → SENT` 并保存 Shadow 快照；模拟器连接后先订阅 5 个 Shadow 响应 Topic 再发布 `get`，收到 `update/delta` 或 `get/accepted` 后校验 revision 与参数范围 → 模拟应用 → 发布 `reported`（config/runtime/configApply）→ 发布 `config/ack`；Worker 消费 `config/ack`（`messageType=config-ack`），按设备 + revision（+ shadowVersion）匹配未完成任务后置为 `APPLIED`/`FAILED`。超时与离线等待等 W7 补齐。
+
+### 7. Frontend
 
 ```bash
 cd frontend
@@ -141,7 +163,7 @@ API_INTERNAL_URL=http://127.0.0.1:8080 npm run dev   # http://localhost:3000
 - `/api/*` 与 `/health` 由 Next.js rewrites 代理到 `API_INTERNAL_URL`（默认 `http://127.0.0.1:8080`）。
 - 页面：`/login`（登录）、`/devices`（设备列表：筛选/分页/登记/编辑/停用）、`/devices/[id]`（设备详情）。
 
-### 7. 测试与 CI
+### 8. 测试与 CI
 
 ```bash
 cd backend && go vet ./... && go test ./... && go build ./...
