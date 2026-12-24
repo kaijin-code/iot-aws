@@ -14,7 +14,7 @@
 | 设备身份 | 每设备独立 X.509 证书 |
 | 状态同步 | AWS IoT Device Shadow（Named Shadow: `config`） |
 | 交付周期 | 12 周 |
-| 成本目标 | 3 个月总预算人民币 500 元以内，实际按账单核验 |
+| 成本目标 | 3 个月总预算 50 美元以内（约人民币 360 元），实际按账单核验 |
 
 ---
 
@@ -868,7 +868,7 @@ GitHub Actions 第三方 Action 应固定到审核过的 commit SHA 或受控版
 
 | 资源 | 方案 | 费用控制方式 |
 |---|---|---|
-| Lightsail | 2GB Linux 套餐 | 仅 W10–W12 部署阶段存在；完成后删除实例和静态 IP |
+| Lightsail | 2GB Linux 套餐 | 仅 W11 应用部署阶段存在；W12 验收后删除实例和静态 IP（不保留快照） |
 | PostgreSQL | Docker 容器 | 不购买 RDS |
 | AWS IoT Core | 3～5 台低频模拟设备 | 限制连接数、消息频率和 Shadow 更新次数 |
 | SQS | Standard Queue + DLQ | 控制消息量和保留期 |
@@ -898,7 +898,7 @@ GitHub Actions 第三方 Action 应固定到审核过的 commit SHA 或受控版
 - 关闭不需要的规则、实例和日志。
 - 完成三个月项目后销毁不再使用的 AWS 资源。
 - 账号注册已超过免费额度期，预算不依赖任何免费额度。
-- Lightsail 仅在 W10–W12 部署阶段存在，验收后立即销毁实例与静态 IP。
+- Lightsail 仅在 W11 应用部署阶段创建，W12 验收后立即销毁实例与静态 IP（未绑定的静态 IP 与快照也会计费，不保留快照）。
 
 ---
 

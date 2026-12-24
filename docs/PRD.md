@@ -11,7 +11,7 @@
 | 应用技术栈 | Go + Gin、Next.js + TypeScript、PostgreSQL |
 | 设备接入 | Go Device Simulator，不采购硬件 |
 | 计划周期 | 12 周 |
-| 项目预算约束 | 三个月总支出目标不超过人民币 500 元，实际以 AWS 账单为准 |
+| 项目预算约束 | 三个月总支出目标不超过 50 美元（约人民币 360 元），实际以 AWS 账单为准 |
 
 ---
 
@@ -371,11 +371,11 @@ V1.0 目标规模：3～5 台模拟设备、60 秒一次遥测、消息体小于
 
 ### 6.5 成本
 
-- 目标周期为 3 个月，总预算不超过人民币 500 元。
+- 目标周期为 3 个月，总预算不超过 50 美元（约人民币 360 元）。
 - 优先采用 Lightsail 2GB、Docker PostgreSQL、SQS Standard Queue 和少量 IoT Core 请求。
 - 不购买 RDS、ECS、NAT Gateway、Timestream 或 IoT SiteWise。
 - 模拟设备默认 3 台，每台 60 秒一条遥测；压测前先测算成本。
-- Lightsail 只在 W10–W12 部署阶段创建并计费，验收后立即销毁实例与静态 IP。
+- Lightsail 2GB（`small_3_0`，约 $12/月，按小时折算至封顶）只在 W11 应用部署阶段创建；W12 验收后立即 `cdk destroy EdgeFleetLightsailStack`（同时释放静态 IP、不保留快照），避免未绑定静态 IP 与快照继续计费。
 - 不购买域名，Web 控制台通过 Lightsail 静态公网 IP + HTTP 访问，无域名与证书费用。
 - 设置 AWS Budget 告警并每周检查 Cost Explorer/Billing。
 - AWS IoT Core 的连接、消息、Shadow/Registry、规则触发和动作分别计费；账号已无免费额度，预算不依赖免费额度。
